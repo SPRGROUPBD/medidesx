@@ -818,7 +818,7 @@ fun SettingsScreen(
                     if (syncStatus.state == com.example.data.remote.CloudSyncState.ERROR &&
                         syncStatus.message.contains("Permission", ignoreCase = true)
                     ) {
-                        val rtdbRules = "{\n  \"rules\": {\n    \"medidesk\": {\n      \".read\": true,\n      \".write\": true\n    }\n  }\n}"
+                        val rtdbRules = "{\n  \"rules\": {\n    \"medidesk\": {\n      \".read\": true,\n      \".write\": true\n    },\n    \"pharmacy\": {\n      \".read\": true,\n      \".write\": true\n    }\n  }\n}"
                         Surface(
                             color = StatusDangerBg,
                             shape = RoundedCornerShape(12.dp),

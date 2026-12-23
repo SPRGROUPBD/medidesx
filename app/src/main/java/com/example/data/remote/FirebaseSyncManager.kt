@@ -6,6 +6,8 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.room.withTransaction
 import com.example.data.local.*
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.database.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +51,66 @@ class FirebaseSyncManager(
         const val RTDB_URL = "https://chat-881cc-default-rtdb.europe-west1.firebasedatabase.app"
         const val ROOT_PATH = "medidesk"
         private const val TAG = "FirebaseSync"
+
+        private fun readResString(context: Context, name: String): String? {
+            val res = context.resources
+            val pkgCandidates = listOf(context.packageName, "com.example").distinct()
+            for (pkg in pkgCandidates) {
+                val id = res.getIdentifier(name, "string", pkg)
+                if (id != 0) {
+                    val value = runCatching { res.getString(id) }.getOrNull()
+                    if (!value.isNullOrBlank()) return value
+                }
+            }
+            return null
+        }
+
+        @Synchronized
+        fun ensureFirebaseApp(context: Context): FirebaseApp? {
+            val appCtx = context.applicationContext ?: context
+            runCatching { FirebaseApp.getApps(appCtx).firstOrNull() }.getOrNull()?.let { return it }
+            runCatching { FirebaseApp.initializeApp(appCtx) }.getOrNull()?.let { return it }
+
+            val appId = readResString(appCtx, "google_app_id")
+            val apiKey = readResString(appCtx, "google_api_key")
+            val dbUrl = readResString(appCtx, "firebase_database_url") ?: RTDB_URL
+            val projectId = readResString(appCtx, "project_id")
+            val senderId = readResString(appCtx, "gcm_defaultSenderId")
+            val bucket = readResString(appCtx, "google_storage_bucket")
+
+            if (appId.isNullOrBlank() || apiKey.isNullOrBlank() || projectId.isNullOrBlank()) {
+                Log.w(TAG, "Firebase resources missing (google_app_id/google_api_key/project_id) in APK")
+                return null
+            }
+
+            return runCatching {
+                val options = FirebaseOptions.Builder()
+                    .setApplicationId(appId)
+                    .setApiKey(apiKey)
+                    .setDatabaseUrl(dbUrl)
+                    .setProjectId(projectId)
+                    .apply {
+                        if (!senderId.isNullOrBlank()) setGcmSenderId(senderId)
+                        if (!bucket.isNullOrBlank()) setStorageBucket(bucket)
+                    }
+                    .build()
+                FirebaseApp.initializeApp(appCtx, options)
+            }.onFailure { e ->
+                Log.w(TAG, "Fallback FirebaseApp.initializeApp failed: ${e.message}")
+            }.getOrNull()
+        }
+    }
+
+    private fun getDatabaseInstance(): FirebaseDatabase {
+        val app = ensureFirebaseApp(context)
+            ?: throw IllegalStateException("Firebase config missing — rebuild APK with app/google-services.json")
+        val dbUrl = app.options.databaseUrl?.takeIf { it.isNotBlank() } ?: RTDB_URL
+        return FirebaseDatabase.getInstance(app, dbUrl)
+    }
+
+    private fun getOrInitDatabaseRef(): DatabaseReference {
+        databaseRef?.let { return it }
+        return getDatabaseInstance().getReference(ROOT_PATH).also { databaseRef = it }
     }
 
     private val dao = db.pharmacyDao()
@@ -83,8 +145,7 @@ class FirebaseSyncManager(
                 lastAppliedAt = prefs.lastSyncAtFlow().first()
                 _status.value = _status.value.copy(lastSyncedAt = lastAppliedAt)
 
-                val fbDb = FirebaseDatabase.getInstance(RTDB_URL)
-                databaseRef = fbDb.getReference(ROOT_PATH)
+                getOrInitDatabaseRef()
 
                 if (!isNetworkAvailable()) {
                     _status.value = _status.value.copy(
@@ -155,10 +216,14 @@ class FirebaseSyncManager(
             )
             return@withContext Result.failure(IllegalStateException("No internet connection"))
         }
-        val ref = databaseRef ?: runCatching {
-            FirebaseDatabase.getInstance(RTDB_URL).getReference(ROOT_PATH).also { databaseRef = it }
-        }.getOrElse {
-            return@withContext Result.failure(it)
+        val ref = runCatching {
+            getOrInitDatabaseRef()
+        }.getOrElse { e ->
+            _status.value = _status.value.copy(
+                state = CloudSyncState.ERROR,
+                message = friendlyError(e.message)
+            )
+            return@withContext Result.failure(e)
         }
         if (deviceId.isBlank()) deviceId = prefs.getOrCreateDeviceId()
 
@@ -465,7 +530,7 @@ class FirebaseSyncManager(
                             "purchase_audit_logs" to payload["purchaseAuditLogs"]
                         )
                         withTimeout(12_000L) {
-                            FirebaseDatabase.getInstance(RTDB_URL).getReference("pharmacy").setValue(pharmacyMirror).awaitTask()
+                            getDatabaseInstance().getReference("pharmacy").setValue(pharmacyMirror).awaitTask()
                         }
                     }.onFailure { mirrorErr ->
                         Log.w(TAG, "Optional /pharmacy mirror skipped: ${mirrorErr.message}")
@@ -555,10 +620,14 @@ class FirebaseSyncManager(
             )
             return Result.failure(IllegalStateException("No internet connection"))
         }
-        val ref = databaseRef ?: runCatching {
-            FirebaseDatabase.getInstance(RTDB_URL).getReference(ROOT_PATH).also { databaseRef = it }
-        }.getOrElse {
-            return Result.failure(it)
+        val ref = runCatching {
+            getOrInitDatabaseRef()
+        }.getOrElse { e ->
+            _status.value = _status.value.copy(
+                state = CloudSyncState.ERROR,
+                message = friendlyError(e.message)
+            )
+            return Result.failure(e)
         }
 
         return syncMutex.withLock {
@@ -712,6 +781,8 @@ class FirebaseSyncManager(
     private fun friendlyError(raw: String?): String {
         val msg = raw.orEmpty()
         return when {
+            msg.contains("not initialized", ignoreCase = true) || msg.contains("config missing", ignoreCase = true) ->
+                "Firebase config missing — rebuild APK with app/google-services.json"
             isPermissionDenied(msg) ->
                 "Permission denied — update Firebase RTDB Rules for /medidesk"
             msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true) ->

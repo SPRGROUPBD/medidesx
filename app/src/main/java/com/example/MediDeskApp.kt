@@ -29,6 +29,7 @@ class MediDeskApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        FirebaseSyncManager.ensureFirebaseApp(this)
         container = AppContainer(this)
         appScope.launch {
             PharmacyDatabase.seedIfEmpty(container.database)
