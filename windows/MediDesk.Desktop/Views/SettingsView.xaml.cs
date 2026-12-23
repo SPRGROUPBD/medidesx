@@ -13,6 +13,23 @@ public partial class SettingsView : UserControl
         _onSaved = onSaved;
         InitializeComponent();
         Load();
+        RefreshSyncUi();
+        if (App.SyncService != null)
+            App.SyncService.StatusChanged += OnSyncStatusChanged;
+        Unloaded += (_, _) =>
+        {
+            if (App.SyncService != null)
+                App.SyncService.StatusChanged -= OnSyncStatusChanged;
+        };
+    }
+
+    private void OnSyncStatusChanged() => Dispatcher.Invoke(RefreshSyncUi);
+
+    private void RefreshSyncUi()
+    {
+        if (App.SyncService == null) return;
+        TxtSyncStatus.Text = $"Status: {App.SyncService.State} — {App.SyncService.StatusMessage}";
+        TxtSyncMeta.Text = $"Project: chat-881cc (/medidesk) • Last sync: {App.SyncService.LastSyncedText}";
     }
 
     private void Load()
@@ -43,6 +60,42 @@ public partial class SettingsView : UserControl
             App.Repository.InsertAudit(App.CurrentUser, "UPDATE_SETTINGS", "SETTINGS", $"Updated pharmacy profile ({s.PharmacyName}, {s.ThermalWidthMm}mm)");
         _onSaved();
         MessageBox.Show("Pharmacy settings saved.", "Saved", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private async void BtnPushCloud_Click(object sender, RoutedEventArgs e)
+    {
+        BtnPushCloud.IsEnabled = false;
+        BtnPullCloud.IsEnabled = false;
+        try
+        {
+            var (ok, msg) = await App.SyncService.PushAllNowAsync();
+            RefreshSyncUi();
+            MessageBox.Show(msg, ok ? "Cloud Sync" : "Sync Failed", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            BtnPushCloud.IsEnabled = true;
+            BtnPullCloud.IsEnabled = true;
+        }
+    }
+
+    private async void BtnPullCloud_Click(object sender, RoutedEventArgs e)
+    {
+        BtnPushCloud.IsEnabled = false;
+        BtnPullCloud.IsEnabled = false;
+        try
+        {
+            var (ok, msg) = await App.SyncService.PullNowAsync();
+            Load();
+            RefreshSyncUi();
+            _onSaved();
+            MessageBox.Show(msg, ok ? "Cloud Sync" : "Sync Failed", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            BtnPushCloud.IsEnabled = true;
+            BtnPullCloud.IsEnabled = true;
+        }
     }
 
     private void BtnBackup_Click(object sender, RoutedEventArgs e)

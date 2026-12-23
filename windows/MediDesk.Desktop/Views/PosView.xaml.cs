@@ -14,7 +14,6 @@ public partial class PosView : UserControl
     public PosView()
     {
         InitializeComponent();
-        TxtVat.Text = App.Settings.DefaultVatPercent.ToString("0.##");
 
         var role = RolePermissions.Parse(App.CurrentUser?.Role);
         if (RolePermissions.CanAllowNegativeStock(role))
@@ -52,7 +51,8 @@ public partial class PosView : UserControl
                 m.BrandName.ToLowerInvariant().Contains(q) ||
                 m.GenericName.ToLowerInvariant().Contains(q) ||
                 m.Barcode.ToLowerInvariant().Contains(q) ||
-                m.DosageForm.ToLowerInvariant().Contains(q);
+                m.DosageForm.ToLowerInvariant().Contains(q) ||
+                m.RackNo.ToLowerInvariant().Contains(q);
             return matchForm && matchQ;
         }).ToList();
     }
@@ -60,6 +60,21 @@ public partial class PosView : UserControl
     private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e) => ApplySearch();
 
     private void CmbFormFilter_SelectionChanged(object sender, SelectionChangedEventArgs e) => ApplySearch();
+
+    private void CmbCustomer_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (TxtCustomerName == null || TxtCustomerPhone == null) return;
+        if (CmbCustomer.SelectedItem is Customer c && c.Id > 0)
+        {
+            TxtCustomerName.Text = c.Name;
+            TxtCustomerPhone.Text = c.Phone;
+        }
+        else
+        {
+            TxtCustomerName.Text = "";
+            TxtCustomerPhone.Text = "";
+        }
+    }
 
     private void TxtBarcode_KeyDown(object sender, KeyEventArgs e)
     {
@@ -150,13 +165,20 @@ public partial class PosView : UserControl
     private static double ParseDouble(TextBox tb) =>
         double.TryParse(tb.Text.Trim(), out var v) && v >= 0 ? v : 0;
 
+    private double GetTotalDiscount(double subtotal)
+    {
+        if (TxtDiscountPct == null || TxtFlatDiscount == null) return 0;
+        var pct = Math.Min(100, ParseDouble(TxtDiscountPct));
+        var flat = ParseDouble(TxtFlatDiscount);
+        var total = subtotal * (pct / 100.0) + flat;
+        return Math.Round(Math.Max(0, Math.Min(total, subtotal)), 2);
+    }
+
     private double GetNetTotal()
     {
         var subtotal = _cart.Sum(c => c.LineTotal);
-        var discount = Math.Min(ParseDouble(TxtDiscount), subtotal);
-        var taxable = Math.Max(0, subtotal - discount);
-        var vat = taxable * ParseDouble(TxtVat) / 100.0;
-        return Math.Round(taxable + vat, 2);
+        var totalDiscount = GetTotalDiscount(subtotal);
+        return Math.Round(Math.Max(0, subtotal - totalDiscount), 2);
     }
 
     private void PaymentField_Changed(object sender, TextChangedEventArgs e) => RecalcTotals();
@@ -165,12 +187,15 @@ public partial class PosView : UserControl
     {
         if (TxtSubtotal == null || TxtNetTotal == null || TxtDueChange == null) return;
         var subtotal = _cart.Sum(c => c.LineTotal);
-        var net = GetNetTotal();
+        var totalDiscount = GetTotalDiscount(subtotal);
+        var net = Math.Round(Math.Max(0, subtotal - totalDiscount), 2);
         var paid = ParseDouble(TxtCash) + ParseDouble(TxtBkash) + ParseDouble(TxtNagad);
         var due = paid < net ? net - paid : 0;
         var change = paid > net ? paid - net : 0;
 
-        TxtSubtotal.Text = $"Subtotal: Tk {subtotal:0.00}";
+        TxtSubtotal.Text = totalDiscount > 0
+            ? $"Subtotal: Tk {subtotal:0.00} (-{totalDiscount:0.00})"
+            : $"Subtotal: Tk {subtotal:0.00}";
         TxtNetTotal.Text = $"NET: Tk {net:0.00}";
         TxtDueChange.Text = $"Due: Tk {due:0.00}  |  Change: Tk {change:0.00}";
     }
@@ -196,6 +221,8 @@ public partial class PosView : UserControl
 
         var selectedCust = CmbCustomer.SelectedItem as Customer;
         var customer = selectedCust != null && selectedCust.Id > 0 ? selectedCust : null;
+        var subtotal = _cart.Sum(c => c.LineTotal);
+        var totalDiscount = GetTotalDiscount(subtotal);
 
         try
         {
@@ -203,8 +230,10 @@ public partial class PosView : UserControl
                 clientRequestId: $"win_{Guid.NewGuid():N}",
                 items: _cart.ToList(),
                 customer: customer,
-                discountAmount: ParseDouble(TxtDiscount),
-                vatPercent: ParseDouble(TxtVat),
+                customerNameInput: TxtCustomerName.Text,
+                customerPhoneInput: TxtCustomerPhone.Text,
+                discountAmount: totalDiscount,
+                vatPercent: 0,
                 cashPaid: ParseDouble(TxtCash),
                 bkashPaid: ParseDouble(TxtBkash),
                 nagadPaid: ParseDouble(TxtNagad),
@@ -213,7 +242,10 @@ public partial class PosView : UserControl
                 actor: actor);
 
             _cart.Clear();
-            TxtDiscount.Text = "0";
+            TxtDiscountPct.Text = "0";
+            TxtFlatDiscount.Text = "0";
+            TxtCustomerName.Text = "";
+            TxtCustomerPhone.Text = "";
             TxtCash.Text = "0";
             TxtBkash.Text = "0";
             TxtNagad.Text = "0";

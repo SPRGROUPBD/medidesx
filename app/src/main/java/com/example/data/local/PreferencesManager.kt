@@ -22,7 +22,7 @@ data class PharmacySettings(
     val defaultVatPercent: Double = 0.0,
     val thermalWidthMm: Int = 80,
     val receiptFooter: String = "Thank you! Please check medicines before leaving.",
-    val openingCashBalance: Double = 5000.0,
+    val openingCashBalance: Double = 0.0,
     val language: AppLanguage = AppLanguage.EN,
     val themePreference: ThemePreference = ThemePreference.LIGHT,
     val loggedInUserId: Long = -1L
@@ -41,18 +41,20 @@ class PreferencesManager(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language")
         val THEME = stringPreferencesKey("theme")
         val LOGGED_IN_USER_ID = longPreferencesKey("logged_in_user_id")
+        val DEVICE_ID = stringPreferencesKey("sync_device_id")
+        val LAST_SYNC_AT = longPreferencesKey("last_sync_at")
     }
 
     val settingsFlow: Flow<PharmacySettings> = context.dataStore.data.map { prefs ->
         PharmacySettings(
-            pharmacyName = prefs[Keys.PHARMACY_NAME] ?: "GreenCare Pharmacy",
-            pharmacyAddress = prefs[Keys.PHARMACY_ADDRESS] ?: "House 14, Road 7, Dhanmondi, Dhaka",
-            pharmacyPhone = prefs[Keys.PHARMACY_PHONE] ?: "+880 1711-000000",
-            licenseNo = prefs[Keys.LICENSE_NO] ?: "DGDA-DHK-20489",
+            pharmacyName = prefs[Keys.PHARMACY_NAME] ?: "MediDesk Pharmacy",
+            pharmacyAddress = prefs[Keys.PHARMACY_ADDRESS] ?: "",
+            pharmacyPhone = prefs[Keys.PHARMACY_PHONE] ?: "",
+            licenseNo = prefs[Keys.LICENSE_NO] ?: "",
             defaultVatPercent = prefs[Keys.VAT_PERCENT] ?: 0.0,
             thermalWidthMm = prefs[Keys.THERMAL_WIDTH] ?: 80,
-            receiptFooter = prefs[Keys.RECEIPT_FOOTER] ?: "Thank you! Please check medicines before leaving.",
-            openingCashBalance = prefs[Keys.OPENING_CASH] ?: 5000.0,
+            receiptFooter = prefs[Keys.RECEIPT_FOOTER] ?: "Thank you for visiting.",
+            openingCashBalance = prefs[Keys.OPENING_CASH] ?: 0.0,
             language = if (prefs[Keys.LANGUAGE] == AppLanguage.BN.code) AppLanguage.BN else AppLanguage.EN,
             themePreference = ThemePreference.entries.firstOrNull { it.name == prefs[Keys.THEME] }
                 ?: ThemePreference.LIGHT,
@@ -95,4 +97,46 @@ class PreferencesManager(private val context: Context) {
             it[Keys.RECEIPT_FOOTER] = footer.trim()
         }
     }
+
+    suspend fun applyRemoteSettings(
+        name: String,
+        address: String,
+        phone: String,
+        license: String,
+        vatPercent: Double,
+        thermalWidthMm: Int,
+        footer: String,
+        openingCash: Double
+    ) {
+        context.dataStore.edit {
+            it[Keys.PHARMACY_NAME] = name
+            it[Keys.PHARMACY_ADDRESS] = address
+            it[Keys.PHARMACY_PHONE] = phone
+            it[Keys.LICENSE_NO] = license
+            it[Keys.VAT_PERCENT] = vatPercent.coerceIn(0.0, 30.0)
+            it[Keys.THERMAL_WIDTH] = if (thermalWidthMm == 58) 58 else 80
+            it[Keys.RECEIPT_FOOTER] = footer
+            it[Keys.OPENING_CASH] = openingCash.coerceAtLeast(0.0)
+        }
+    }
+
+    suspend fun getOrCreateDeviceId(): String {
+        var id = ""
+        context.dataStore.edit {
+            val existing = it[Keys.DEVICE_ID]
+            if (!existing.isNullOrBlank()) {
+                id = existing
+            } else {
+                id = "and_" + java.util.UUID.randomUUID().toString().replace("-", "").take(12)
+                it[Keys.DEVICE_ID] = id
+            }
+        }
+        return id
+    }
+
+    suspend fun setLastSyncAt(timestamp: Long) {
+        context.dataStore.edit { it[Keys.LAST_SYNC_AT] = timestamp }
+    }
+
+    fun lastSyncAtFlow(): Flow<Long> = context.dataStore.data.map { it[Keys.LAST_SYNC_AT] ?: 0L }
 }

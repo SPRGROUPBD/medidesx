@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import com.example.data.local.PharmacyDatabase
 import com.example.data.local.PreferencesManager
+import com.example.data.remote.FirebaseSyncManager
 import com.example.data.repository.PharmacyRepository
 import com.example.util.ExportManager
 import com.example.util.NotificationHelper
@@ -15,6 +16,7 @@ class AppContainer(application: Application) {
     val database: PharmacyDatabase = PharmacyDatabase.getInstance(application)
     val preferences: PreferencesManager = PreferencesManager(application)
     val repository: PharmacyRepository = PharmacyRepository(database)
+    val syncManager: FirebaseSyncManager = FirebaseSyncManager(application, database, preferences)
     val exportManager: ExportManager = ExportManager(application)
     val notificationHelper: NotificationHelper = NotificationHelper(application)
 }
@@ -30,6 +32,7 @@ class MediDeskApp : Application() {
         container = AppContainer(this)
         appScope.launch {
             PharmacyDatabase.seedIfEmpty(container.database)
+            container.syncManager.startRealtimeSync()
         }
     }
 }

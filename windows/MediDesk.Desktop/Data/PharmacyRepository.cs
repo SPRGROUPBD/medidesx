@@ -114,6 +114,7 @@ public class PharmacyRepository
         cmd.Parameters.AddWithValue("$lg", s.Language);
         cmd.Parameters.AddWithValue("$th", s.ThemeMode);
         cmd.ExecuteNonQuery();
+        App.SyncService?.SchedulePush();
     }
 
     // ─── Medicines & Batches ──────────────────────────────────────
@@ -125,7 +126,7 @@ public class PharmacyRepository
 
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT id, brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, createdAt FROM medicines ORDER BY brandName COLLATE NOCASE";
+            cmd.CommandText = "SELECT id, brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, createdAt FROM medicines ORDER BY brandName COLLATE NOCASE";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
@@ -142,7 +143,8 @@ public class PharmacyRepository
                     UnitLabel = r.GetString(8),
                     MinStockAlert = r.GetInt32(9),
                     VatPercent = r.GetDouble(10),
-                    CreatedAt = r.GetInt64(11)
+                    RackNo = r.IsDBNull(11) ? "" : r.GetString(11),
+                    CreatedAt = r.GetInt64(12)
                 });
             }
         }
@@ -186,8 +188,8 @@ public class PharmacyRepository
         using var cmd = conn.CreateCommand();
         if (med.Id == 0)
         {
-            cmd.CommandText = @"INSERT INTO medicines (brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, createdAt)
-                                VALUES ($b,$g,$m,$c,$df,$st,$bc,$ul,$ms,$vp,$t); SELECT last_insert_rowid();";
+            cmd.CommandText = @"INSERT INTO medicines (brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, createdAt)
+                                VALUES ($b,$g,$m,$c,$df,$st,$bc,$ul,$ms,$vp,$rk,$t); SELECT last_insert_rowid();";
             cmd.Parameters.AddWithValue("$b", med.BrandName.Trim());
             cmd.Parameters.AddWithValue("$g", med.GenericName.Trim());
             cmd.Parameters.AddWithValue("$m", med.Manufacturer.Trim());
@@ -198,15 +200,16 @@ public class PharmacyRepository
             cmd.Parameters.AddWithValue("$ul", med.UnitLabel.Trim());
             cmd.Parameters.AddWithValue("$ms", med.MinStockAlert);
             cmd.Parameters.AddWithValue("$vp", med.VatPercent);
+            cmd.Parameters.AddWithValue("$rk", med.RackNo.Trim());
             cmd.Parameters.AddWithValue("$t", PharmacyHelpers.NowMs());
             var id = Convert.ToInt64(cmd.ExecuteScalar());
-            InsertAudit(actor, "ADD_MEDICINE", "MEDICINE", $"Added {med.BrandName} ({med.GenericName})");
+            InsertAudit(actor, "ADD_MEDICINE", "MEDICINE", $"Added {med.BrandName} ({med.GenericName}) Rack: {med.RackNo}");
             return id;
         }
         else
         {
             cmd.CommandText = @"UPDATE medicines SET brandName=$b, genericName=$g, manufacturer=$m, category=$c, dosageForm=$df, strength=$st,
-                                barcode=$bc, unitLabel=$ul, minStockAlert=$ms, vatPercent=$vp WHERE id=$id";
+                                barcode=$bc, unitLabel=$ul, minStockAlert=$ms, vatPercent=$vp, rackNo=$rk WHERE id=$id";
             cmd.Parameters.AddWithValue("$b", med.BrandName.Trim());
             cmd.Parameters.AddWithValue("$g", med.GenericName.Trim());
             cmd.Parameters.AddWithValue("$m", med.Manufacturer.Trim());
@@ -217,6 +220,7 @@ public class PharmacyRepository
             cmd.Parameters.AddWithValue("$ul", med.UnitLabel.Trim());
             cmd.Parameters.AddWithValue("$ms", med.MinStockAlert);
             cmd.Parameters.AddWithValue("$vp", med.VatPercent);
+            cmd.Parameters.AddWithValue("$rk", med.RackNo.Trim());
             cmd.Parameters.AddWithValue("$id", med.Id);
             cmd.ExecuteNonQuery();
             InsertAudit(actor, "UPDATE_MEDICINE", "MEDICINE", $"Updated {med.BrandName}");
@@ -278,6 +282,8 @@ public class PharmacyRepository
         string clientRequestId,
         List<CartItem> items,
         Customer? customer,
+        string? customerNameInput,
+        string? customerPhoneInput,
         double discountAmount,
         double vatPercent,
         double cashPaid,
@@ -366,11 +372,74 @@ public class PharmacyRepository
         var changeAmount = totalPaid > netTotal ? Math.Round(totalPaid - netTotal, 2) : 0.0;
         var netCashReceived = Math.Max(0, cashPaid - changeAmount);
 
-        if (dueAmount > 0 && customer == null)
-            throw new InvalidOperationException("Please select a customer to record credit/due amount.");
+        var cleanName = (customerNameInput ?? "").Trim();
+        var cleanPhone = (customerPhoneInput ?? "").Trim();
+        long? finalCustId = customer != null && (string.IsNullOrEmpty(cleanName) || customer.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase))
+            ? customer.Id
+            : null;
+        string finalCustName = !string.IsNullOrEmpty(cleanName)
+            ? cleanName
+            : (customer?.Name ?? "Walk-in Customer");
+        var now = PharmacyHelpers.NowMs();
+
+        var isNamedCustomer = !string.IsNullOrWhiteSpace(cleanName) &&
+            !cleanName.Equals("Walk-in Customer", StringComparison.OrdinalIgnoreCase);
+        if (finalCustId == null && isNamedCustomer)
+        {
+            long? matchedId = null;
+            string? matchedName = null;
+            string matchedPhone = "";
+
+            if (!string.IsNullOrWhiteSpace(cleanPhone))
+            {
+                using var fp = conn.CreateCommand();
+                fp.Transaction = tx;
+                fp.CommandText = "SELECT id, name, phone FROM customers WHERE trim(phone) != '' AND trim(phone) = trim($p) LIMIT 1";
+                fp.Parameters.AddWithValue("$p", cleanPhone);
+                using var pr = fp.ExecuteReader();
+                if (pr.Read()) { matchedId = pr.GetInt64(0); matchedName = pr.GetString(1); matchedPhone = pr.GetString(2); }
+            }
+            if (matchedId == null)
+            {
+                using var fn = conn.CreateCommand();
+                fn.Transaction = tx;
+                fn.CommandText = "SELECT id, name, phone FROM customers WHERE lower(trim(name)) = lower(trim($n)) LIMIT 1";
+                fn.Parameters.AddWithValue("$n", cleanName);
+                using var nr = fn.ExecuteReader();
+                if (nr.Read()) { matchedId = nr.GetInt64(0); matchedName = nr.GetString(1); matchedPhone = nr.GetString(2); }
+            }
+
+            if (matchedId.HasValue)
+            {
+                finalCustId = matchedId.Value;
+                finalCustName = matchedName ?? cleanName;
+                if (string.IsNullOrWhiteSpace(matchedPhone) && !string.IsNullOrWhiteSpace(cleanPhone))
+                {
+                    using var up = conn.CreateCommand();
+                    up.Transaction = tx;
+                    up.CommandText = "UPDATE customers SET phone=$p WHERE id=$id";
+                    up.Parameters.AddWithValue("$p", cleanPhone);
+                    up.Parameters.AddWithValue("$id", finalCustId.Value);
+                    up.ExecuteNonQuery();
+                }
+            }
+            else
+            {
+                using var ic = conn.CreateCommand();
+                ic.Transaction = tx;
+                ic.CommandText = "INSERT INTO customers (name, phone, address, dueBalance, totalPurchased, notes, createdAt) VALUES ($n,$p,'',0,0,'Auto-saved from POS prescription',$t); SELECT last_insert_rowid();";
+                ic.Parameters.AddWithValue("$n", cleanName);
+                ic.Parameters.AddWithValue("$p", cleanPhone);
+                ic.Parameters.AddWithValue("$t", now);
+                finalCustId = Convert.ToInt64(ic.ExecuteScalar());
+                finalCustName = cleanName;
+            }
+        }
+
+        if (dueAmount > 0 && finalCustId == null)
+            throw new InvalidOperationException("Please enter or select a customer name to record credit/due amount.");
 
         var invoiceNo = GenerateInvoiceNo(conn, tx, "INV");
-        var now = PharmacyHelpers.NowMs();
         var grossProfit = Math.Round(taxable - totalCost, 2);
 
         long saleId;
@@ -383,8 +452,8 @@ public class PharmacyRepository
                                SELECT last_insert_rowid();";
             sc.Parameters.AddWithValue("$inv", invoiceNo);
             sc.Parameters.AddWithValue("$req", clientRequestId);
-            sc.Parameters.AddWithValue("$cid", (object?)customer?.Id ?? DBNull.Value);
-            sc.Parameters.AddWithValue("$cn", customer?.Name ?? "Walk-in Customer");
+            sc.Parameters.AddWithValue("$cid", (object?)finalCustId ?? DBNull.Value);
+            sc.Parameters.AddWithValue("$cn", finalCustName);
             sc.Parameters.AddWithValue("$sub", Math.Round(subtotal, 2));
             sc.Parameters.AddWithValue("$dis", Math.Round(safeDiscount, 2));
             sc.Parameters.AddWithValue("$vat", vatAmount);
@@ -461,20 +530,21 @@ public class PharmacyRepository
             });
         }
 
-        if (customer != null)
+        if (finalCustId.HasValue)
         {
             using var cc = conn.CreateCommand();
             cc.Transaction = tx;
-            cc.CommandText = "UPDATE customers SET dueBalance = dueBalance + $d, totalPurchased = totalPurchased + $n WHERE id=$id";
+            cc.CommandText = "UPDATE customers SET phone = CASE WHEN trim(phone)='' AND trim($p)!='' THEN $p ELSE phone END, dueBalance = dueBalance + $d, totalPurchased = totalPurchased + $n WHERE id=$id";
+            cc.Parameters.AddWithValue("$p", cleanPhone);
             cc.Parameters.AddWithValue("$d", dueAmount);
             cc.Parameters.AddWithValue("$n", netTotal);
-            cc.Parameters.AddWithValue("$id", customer.Id);
+            cc.Parameters.AddWithValue("$id", finalCustId.Value);
             cc.ExecuteNonQuery();
         }
 
-        if (netCashReceived > 0) InsertPaymentTx(conn, tx, "IN", "SALE", customer?.Id, $"Invoice {invoiceNo}", invoiceNo, netCashReceived, "CASH", "", actor.DisplayName, now);
-        if (bkashPaid > 0) InsertPaymentTx(conn, tx, "IN", "SALE", customer?.Id, $"Invoice {invoiceNo}", invoiceNo, bkashPaid, "BKASH", "", actor.DisplayName, now);
-        if (nagadPaid > 0) InsertPaymentTx(conn, tx, "IN", "SALE", customer?.Id, $"Invoice {invoiceNo}", invoiceNo, nagadPaid, "NAGAD", "", actor.DisplayName, now);
+        if (netCashReceived > 0) InsertPaymentTx(conn, tx, "IN", "SALE", finalCustId, finalCustName, invoiceNo, netCashReceived, "CASH", "", actor.DisplayName, now);
+        if (bkashPaid > 0) InsertPaymentTx(conn, tx, "IN", "SALE", finalCustId, finalCustName, invoiceNo, bkashPaid, "BKASH", "", actor.DisplayName, now);
+        if (nagadPaid > 0) InsertPaymentTx(conn, tx, "IN", "SALE", finalCustId, finalCustName, invoiceNo, nagadPaid, "NAGAD", "", actor.DisplayName, now);
 
         tx.Commit();
         InsertAudit(actor, "POS_SALE", "SALE", $"Invoice {invoiceNo} • Net Tk {netTotal:0.00} • Due Tk {dueAmount:0.00}");
@@ -486,8 +556,8 @@ public class PharmacyRepository
                 Id = saleId,
                 InvoiceNo = invoiceNo,
                 ClientRequestId = clientRequestId,
-                CustomerId = customer?.Id,
-                CustomerName = customer?.Name ?? "Walk-in Customer",
+                CustomerId = finalCustId,
+                CustomerName = finalCustName,
                 Subtotal = Math.Round(subtotal, 2),
                 DiscountAmount = Math.Round(safeDiscount, 2),
                 VatAmount = vatAmount,
@@ -1097,6 +1167,302 @@ public class PharmacyRepository
         cmd.Parameters.AddWithValue("$d", details);
         cmd.Parameters.AddWithValue("$t", PharmacyHelpers.NowMs());
         cmd.ExecuteNonQuery();
+        App.SyncService?.SchedulePush();
+    }
+
+    // ─── Firebase Realtime Database Sync Snapshot ─────────────────
+    public CloudSyncSnapshot BuildCloudSnapshot(string deviceId, long nowMs)
+    {
+        var medsWithStock = GetMedicinesWithStock();
+        var s = LoadSettings();
+        var snap = new CloudSyncSnapshot
+        {
+            Settings = new PharmacySettingsDto
+            {
+                PharmacyName = s.PharmacyName,
+                PharmacyAddress = s.PharmacyAddress,
+                PharmacyPhone = s.PharmacyPhone,
+                LicenseNo = s.LicenseNo,
+                ReceiptFooter = s.ReceiptFooter,
+                DefaultVatPercent = s.DefaultVatPercent,
+                ThermalWidthMm = s.ThermalWidthMm,
+                OpeningCashBalance = s.OpeningCashBalance,
+                Language = s.Language,
+                ThemeMode = s.ThemeMode
+            },
+            Users = GetUsers().ToDictionary(u => u.Id.ToString(), u => new UserAccountDto
+            {
+                Id = u.Id, Username = u.Username, DisplayName = u.DisplayName, Email = u.Email,
+                Role = u.Role, PasswordHash = u.PasswordHash, Active = u.Active, CreatedAt = u.CreatedAt
+            }),
+            Medicines = medsWithStock.Select(m => m.Medicine).ToDictionary(m => m.Id.ToString(), m => new MedicineDto
+            {
+                Id = m.Id, BrandName = m.BrandName, GenericName = m.GenericName, Manufacturer = m.Manufacturer,
+                Category = m.Category, DosageForm = m.DosageForm, Strength = m.Strength, Barcode = m.Barcode,
+                UnitLabel = m.UnitLabel, MinStockAlert = m.MinStockAlert, VatPercent = m.VatPercent,
+                RackNo = m.RackNo, CreatedAt = m.CreatedAt
+            }),
+            Batches = medsWithStock.SelectMany(m => m.Batches).ToDictionary(b => b.Id.ToString(), b => new BatchDto
+            {
+                Id = b.Id, MedicineId = b.MedicineId, BatchNo = b.BatchNo, MfgDate = b.MfgDate,
+                ExpiryDate = b.ExpiryDate, PurchasePrice = b.PurchasePrice, SellingPrice = b.SellingPrice,
+                WholesalePrice = b.WholesalePrice, AvailableQty = b.AvailableQty, LoosePieces = b.LoosePieces,
+                InitialQty = b.InitialQty, SupplierId = b.SupplierId, CreatedAt = b.CreatedAt
+            }),
+            Customers = GetCustomers().ToDictionary(c => c.Id.ToString(), c => new CustomerDto
+            {
+                Id = c.Id, Name = c.Name, Phone = c.Phone, Address = c.Address,
+                DueBalance = c.DueBalance, TotalPurchased = c.TotalPurchased, Notes = c.Notes, CreatedAt = c.CreatedAt
+            }),
+            Suppliers = GetSuppliers().ToDictionary(x => x.Id.ToString(), x => new SupplierDto
+            {
+                Id = x.Id, Name = x.Name, Company = x.Company, Phone = x.Phone, Address = x.Address,
+                PayableBalance = x.PayableBalance, TotalSupplied = x.TotalSupplied, CreatedAt = x.CreatedAt
+            }),
+            Sales = GetSales().ToDictionary(x => x.Id.ToString(), x => new SaleDto
+            {
+                Id = x.Id, InvoiceNo = x.InvoiceNo, ClientRequestId = x.ClientRequestId, CustomerId = x.CustomerId,
+                CustomerName = x.CustomerName, Subtotal = x.Subtotal, DiscountAmount = x.DiscountAmount,
+                VatAmount = x.VatAmount, NetTotal = x.NetTotal, CashPaid = x.CashPaid, BkashPaid = x.BkashPaid,
+                NagadPaid = x.NagadPaid, DueAmount = x.DueAmount, ChangeAmount = x.ChangeAmount,
+                TotalCost = x.TotalCost, GrossProfit = x.GrossProfit, Status = x.Status, CreatedBy = x.CreatedBy,
+                Note = x.Note, SaleDate = x.SaleDate
+            }),
+            SaleItems = GetAllSaleItems().ToDictionary(x => x.Id.ToString(), x => new SaleItemDto
+            {
+                Id = x.Id, SaleId = x.SaleId, MedicineId = x.MedicineId, BatchId = x.BatchId,
+                MedicineName = x.MedicineName, BatchNo = x.BatchNo, ExpiryDate = x.ExpiryDate,
+                Qty = x.Qty, ReturnedQty = x.ReturnedQty, UnitPrice = x.UnitPrice, UnitCost = x.UnitCost,
+                LineTotal = x.LineTotal, LineProfit = x.LineProfit, IsPieceMode = x.IsPieceMode,
+                PcsPerPack = x.PcsPerPack, DoseNote = x.DoseNote
+            }),
+            Purchases = GetPurchases().ToDictionary(x => x.Id.ToString(), x => new PurchaseDto
+            {
+                Id = x.Id, InvoiceNo = x.InvoiceNo, SupplierId = x.SupplierId, SupplierName = x.SupplierName,
+                TotalAmount = x.TotalAmount, PaidAmount = x.PaidAmount, DueAmount = x.DueAmount,
+                PaymentMethod = x.PaymentMethod, Note = x.Note, CreatedBy = x.CreatedBy, PurchaseDate = x.PurchaseDate
+            }),
+            PurchaseItems = GetAllPurchaseItems().ToDictionary(x => x.Id.ToString(), x => x),
+            Expenses = GetExpenses().ToDictionary(x => x.Id.ToString(), x => new ExpenseDto
+            {
+                Id = x.Id, Title = x.Title, Category = x.Category, Amount = x.Amount,
+                PaymentMethod = x.PaymentMethod, Notes = x.Notes, CreatedBy = x.CreatedBy, ExpenseDate = x.ExpenseDate
+            }),
+            Payments = GetPayments().ToDictionary(x => x.Id.ToString(), x => new PaymentDto
+            {
+                Id = x.Id, Direction = x.Direction, PartyType = x.PartyType, PartyId = x.PartyId,
+                PartyName = x.PartyName, RefNo = x.RefNo, Amount = x.Amount, Method = x.Method,
+                Note = x.Note, CreatedBy = x.CreatedBy, PaymentDate = x.PaymentDate
+            }),
+            StockLedger = GetStockLedger().ToDictionary(x => x.Id.ToString(), x => new StockLedgerDto
+            {
+                Id = x.Id, MedicineId = x.MedicineId, MedicineName = x.MedicineName, BatchId = x.BatchId,
+                BatchNo = x.BatchNo, ChangeType = x.ChangeType, QtyChange = x.QtyChange,
+                BalanceAfter = x.BalanceAfter, RefNo = x.RefNo, Reason = x.Reason, CreatedBy = x.CreatedBy,
+                Timestamp = x.Timestamp
+            }),
+            AuditLogs = GetAuditLogs().ToDictionary(x => x.Id.ToString(), x => new AuditLogDto
+            {
+                Id = x.Id, ActorName = x.ActorName, ActorRole = x.ActorRole, Action = x.Action,
+                EntityType = x.EntityType, Details = x.Details, Timestamp = x.Timestamp
+            }),
+            SyncMeta = new SyncMetaDto
+            {
+                LastUpdatedAt = nowMs,
+                LastUpdatedBy = deviceId,
+                Platform = "WINDOWS"
+            }
+        };
+        return snap;
+    }
+
+    private List<SaleItem> GetAllSaleItems()
+    {
+        var list = new List<SaleItem>();
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"SELECT id, saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote FROM sale_items";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new SaleItem
+            {
+                Id = r.GetInt64(0), SaleId = r.GetInt64(1), MedicineId = r.GetInt64(2), BatchId = r.GetInt64(3),
+                MedicineName = r.GetString(4), BatchNo = r.GetString(5), ExpiryDate = r.GetString(6),
+                Qty = r.GetInt32(7), ReturnedQty = r.GetInt32(8), UnitPrice = r.GetDouble(9),
+                UnitCost = r.GetDouble(10), LineTotal = r.GetDouble(11), LineProfit = r.GetDouble(12),
+                IsPieceMode = r.GetInt32(13) == 1, PcsPerPack = r.GetInt32(14), DoseNote = r.GetString(15)
+            });
+        }
+        return list;
+    }
+
+    private List<PurchaseItemDto> GetAllPurchaseItems()
+    {
+        var list = new List<PurchaseItemDto>();
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"SELECT id, purchaseId, medicineId, medicineName, batchNo, mfgDate, expiryDate, qty, purchasePrice, sellingPrice, wholesalePrice, lineTotal FROM purchase_items";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new PurchaseItemDto
+            {
+                Id = r.GetInt64(0), PurchaseId = r.GetInt64(1), MedicineId = r.GetInt64(2),
+                MedicineName = r.GetString(3), BatchNo = r.GetString(4), MfgDate = r.GetString(5),
+                ExpiryDate = r.GetString(6), Qty = r.GetInt32(7), PurchasePrice = r.GetDouble(8),
+                SellingPrice = r.GetDouble(9), WholesalePrice = r.GetDouble(10), LineTotal = r.GetDouble(11)
+            });
+        }
+        return list;
+    }
+
+    public void ApplyCloudSnapshot(CloudSyncSnapshot snap)
+    {
+        using var conn = _db.OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        void Exec(string sql, params (string name, object? val)[] args)
+        {
+            using var c = conn.CreateCommand();
+            c.Transaction = tx;
+            c.CommandText = sql;
+            foreach (var (name, val) in args)
+                c.Parameters.AddWithValue(name, val ?? DBNull.Value);
+            c.ExecuteNonQuery();
+        }
+
+        Exec("DELETE FROM sale_items");
+        Exec("DELETE FROM sales");
+        Exec("DELETE FROM purchase_items");
+        Exec("DELETE FROM purchases");
+        Exec("DELETE FROM stock_ledger");
+        Exec("DELETE FROM payments");
+        Exec("DELETE FROM expenses");
+        Exec("DELETE FROM batches");
+        Exec("DELETE FROM medicines");
+        Exec("DELETE FROM customers");
+        Exec("DELETE FROM suppliers");
+        Exec("DELETE FROM audit_logs");
+
+        // Never wipe users if remote node is empty
+        if (snap.Users is { Count: > 0 })
+        {
+            Exec("DELETE FROM users");
+            foreach (var u in snap.Users.Values)
+            {
+                if (u.Id <= 0 || string.IsNullOrWhiteSpace(u.Username)) continue;
+                Exec(@"INSERT OR REPLACE INTO users (id, username, displayName, email, role, passwordHash, active, createdAt)
+                       VALUES ($id,$u,$d,$e,$r,$p,$a,$t)",
+                    ("$id", u.Id), ("$u", u.Username), ("$d", u.DisplayName), ("$e", u.Email),
+                    ("$r", u.Role), ("$p", u.PasswordHash), ("$a", u.Active ? 1 : 0), ("$t", u.CreatedAt));
+            }
+        }
+
+        if (snap.Customers != null)
+            foreach (var c in snap.Customers.Values)
+                Exec(@"INSERT OR REPLACE INTO customers (id, name, phone, address, dueBalance, totalPurchased, notes, createdAt)
+                       VALUES ($id,$n,$p,$a,$d,$tp,$nt,$t)",
+                    ("$id", c.Id), ("$n", c.Name), ("$p", c.Phone), ("$a", c.Address),
+                    ("$d", c.DueBalance), ("$tp", c.TotalPurchased), ("$nt", c.Notes), ("$t", c.CreatedAt));
+
+        if (snap.Suppliers != null)
+            foreach (var s in snap.Suppliers.Values)
+                Exec(@"INSERT OR REPLACE INTO suppliers (id, name, company, phone, address, payableBalance, totalSupplied, createdAt)
+                       VALUES ($id,$n,$c,$p,$a,$pb,$ts,$t)",
+                    ("$id", s.Id), ("$n", s.Name), ("$c", s.Company), ("$p", s.Phone),
+                    ("$a", s.Address), ("$pb", s.PayableBalance), ("$ts", s.TotalSupplied), ("$t", s.CreatedAt));
+
+        if (snap.Medicines != null)
+            foreach (var m in snap.Medicines.Values)
+                Exec(@"INSERT OR REPLACE INTO medicines (id, brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, createdAt)
+                       VALUES ($id,$b,$g,$mf,$c,$df,$st,$bc,$ul,$ms,$vp,$rk,$t)",
+                    ("$id", m.Id), ("$b", m.BrandName), ("$g", m.GenericName), ("$mf", m.Manufacturer),
+                    ("$c", m.Category), ("$df", m.DosageForm), ("$st", m.Strength), ("$bc", m.Barcode),
+                    ("$ul", m.UnitLabel), ("$ms", m.MinStockAlert), ("$vp", m.VatPercent), ("$rk", m.RackNo), ("$t", m.CreatedAt));
+
+        if (snap.Batches != null)
+            foreach (var b in snap.Batches.Values)
+                Exec(@"INSERT OR REPLACE INTO batches (id, medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, supplierId, createdAt)
+                       VALUES ($id,$m,$bn,$mf,$ex,$pp,$sp,$wp,$aq,$lp,$iq,$sid,$t)",
+                    ("$id", b.Id), ("$m", b.MedicineId), ("$bn", b.BatchNo), ("$mf", b.MfgDate),
+                    ("$ex", b.ExpiryDate), ("$pp", b.PurchasePrice), ("$sp", b.SellingPrice), ("$wp", b.WholesalePrice),
+                    ("$aq", b.AvailableQty), ("$lp", b.LoosePieces), ("$iq", b.InitialQty), ("$sid", b.SupplierId), ("$t", b.CreatedAt));
+
+        if (snap.Sales != null)
+            foreach (var x in snap.Sales.Values)
+                Exec(@"INSERT OR REPLACE INTO sales (id, invoiceNo, clientRequestId, customerId, customerName, subtotal, discountAmount, vatAmount, netTotal, cashPaid, bkashPaid, nagadPaid, dueAmount, changeAmount, totalCost, grossProfit, status, createdBy, note, saleDate)
+                       VALUES ($id,$inv,$req,$cid,$cn,$sub,$dis,$vat,$net,$cash,$bk,$ng,$due,$chg,$cost,$prof,$st,$by,$nt,$dt)",
+                    ("$id", x.Id), ("$inv", x.InvoiceNo), ("$req", x.ClientRequestId), ("$cid", x.CustomerId),
+                    ("$cn", x.CustomerName), ("$sub", x.Subtotal), ("$dis", x.DiscountAmount), ("$vat", x.VatAmount),
+                    ("$net", x.NetTotal), ("$cash", x.CashPaid), ("$bk", x.BkashPaid), ("$ng", x.NagadPaid),
+                    ("$due", x.DueAmount), ("$chg", x.ChangeAmount), ("$cost", x.TotalCost), ("$prof", x.GrossProfit),
+                    ("$st", x.Status), ("$by", x.CreatedBy), ("$nt", x.Note), ("$dt", x.SaleDate));
+
+        if (snap.SaleItems != null)
+            foreach (var x in snap.SaleItems.Values)
+                Exec(@"INSERT OR REPLACE INTO sale_items (id, saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote)
+                       VALUES ($id,$sid,$mid,$bid,$mn,$bn,$ex,$q,$rq,$up,$uc,$lt,$lp,$pm,$ppp,$dn)",
+                    ("$id", x.Id), ("$sid", x.SaleId), ("$mid", x.MedicineId), ("$bid", x.BatchId),
+                    ("$mn", x.MedicineName), ("$bn", x.BatchNo), ("$ex", x.ExpiryDate), ("$q", x.Qty),
+                    ("$rq", x.ReturnedQty), ("$up", x.UnitPrice), ("$uc", x.UnitCost), ("$lt", x.LineTotal),
+                    ("$lp", x.LineProfit), ("$pm", x.IsPieceMode ? 1 : 0), ("$ppp", Math.Max(1, x.PcsPerPack)), ("$dn", x.DoseNote));
+
+        if (snap.Purchases != null)
+            foreach (var x in snap.Purchases.Values)
+                Exec(@"INSERT OR REPLACE INTO purchases (id, invoiceNo, supplierId, supplierName, totalAmount, paidAmount, dueAmount, paymentMethod, note, createdBy, purchaseDate)
+                       VALUES ($id,$inv,$sid,$sn,$tot,$pd,$due,$pm,$nt,$by,$dt)",
+                    ("$id", x.Id), ("$inv", x.InvoiceNo), ("$sid", x.SupplierId), ("$sn", x.SupplierName),
+                    ("$tot", x.TotalAmount), ("$pd", x.PaidAmount), ("$due", x.DueAmount),
+                    ("$pm", x.PaymentMethod), ("$nt", x.Note), ("$by", x.CreatedBy), ("$dt", x.PurchaseDate));
+
+        if (snap.PurchaseItems != null)
+            foreach (var x in snap.PurchaseItems.Values)
+                Exec(@"INSERT OR REPLACE INTO purchase_items (id, purchaseId, medicineId, medicineName, batchNo, mfgDate, expiryDate, qty, purchasePrice, sellingPrice, wholesalePrice, lineTotal)
+                       VALUES ($id,$pid,$mid,$mn,$bn,$mf,$ex,$q,$pp,$sp,$wp,$lt)",
+                    ("$id", x.Id), ("$pid", x.PurchaseId), ("$mid", x.MedicineId), ("$mn", x.MedicineName),
+                    ("$bn", x.BatchNo), ("$mf", x.MfgDate), ("$ex", x.ExpiryDate), ("$q", x.Qty),
+                    ("$pp", x.PurchasePrice), ("$sp", x.SellingPrice), ("$wp", x.WholesalePrice), ("$lt", x.LineTotal));
+
+        if (snap.Expenses != null)
+            foreach (var x in snap.Expenses.Values)
+                Exec(@"INSERT OR REPLACE INTO expenses (id, title, category, amount, paymentMethod, notes, createdBy, expenseDate)
+                       VALUES ($id,$ti,$c,$a,$pm,$nt,$by,$dt)",
+                    ("$id", x.Id), ("$ti", x.Title), ("$c", x.Category), ("$a", x.Amount),
+                    ("$pm", x.PaymentMethod), ("$nt", x.Notes), ("$by", x.CreatedBy), ("$dt", x.ExpenseDate));
+
+        if (snap.Payments != null)
+            foreach (var x in snap.Payments.Values)
+                Exec(@"INSERT OR REPLACE INTO payments (id, direction, partyType, partyId, partyName, refNo, amount, method, note, createdBy, paymentDate)
+                       VALUES ($id,$d,$pt,$pid,$pn,$rn,$a,$m,$nt,$by,$dt)",
+                    ("$id", x.Id), ("$d", x.Direction), ("$pt", x.PartyType), ("$pid", x.PartyId),
+                    ("$pn", x.PartyName), ("$rn", x.RefNo), ("$a", x.Amount), ("$m", x.Method),
+                    ("$nt", x.Note), ("$by", x.CreatedBy), ("$dt", x.PaymentDate));
+
+        if (snap.StockLedger != null)
+            foreach (var x in snap.StockLedger.Values)
+                Exec(@"INSERT OR REPLACE INTO stock_ledger (id, medicineId, medicineName, batchId, batchNo, changeType, qtyChange, balanceAfter, refNo, reason, createdBy, timestamp)
+                       VALUES ($id,$mid,$mn,$bid,$bn,$ct,$qc,$ba,$rn,$rs,$by,$t)",
+                    ("$id", x.Id), ("$mid", x.MedicineId), ("$mn", x.MedicineName), ("$bid", x.BatchId),
+                    ("$bn", x.BatchNo), ("$ct", x.ChangeType), ("$qc", x.QtyChange), ("$ba", x.BalanceAfter),
+                    ("$rn", x.RefNo), ("$rs", x.Reason), ("$by", x.CreatedBy), ("$t", x.Timestamp));
+
+        if (snap.AuditLogs != null)
+            foreach (var x in snap.AuditLogs.Values)
+                Exec(@"INSERT OR REPLACE INTO audit_logs (id, actorName, actorRole, action, entityType, details, timestamp)
+                       VALUES ($id,$an,$ar,$ac,$et,$d,$t)",
+                    ("$id", x.Id), ("$an", x.ActorName), ("$ar", x.ActorRole), ("$ac", x.Action),
+                    ("$et", x.EntityType), ("$d", x.Details), ("$t", x.Timestamp));
+
+        if (snap.Settings != null)
+            Exec(@"UPDATE settings SET pharmacyName=$n, pharmacyAddress=$a, pharmacyPhone=$p, licenseNo=$l, receiptFooter=$f,
+                   defaultVatPercent=$v, thermalWidthMm=$w, openingCashBalance=$o WHERE id=1",
+                ("$n", snap.Settings.PharmacyName), ("$a", snap.Settings.PharmacyAddress),
+                ("$p", snap.Settings.PharmacyPhone), ("$l", snap.Settings.LicenseNo),
+                ("$f", snap.Settings.ReceiptFooter), ("$v", snap.Settings.DefaultVatPercent),
+                ("$w", snap.Settings.ThermalWidthMm == 58 ? 58 : 80), ("$o", snap.Settings.OpeningCashBalance));
+
+        tx.Commit();
     }
 
     private static void InsertLedgerTx(SqliteConnection conn, SqliteTransaction tx, long medId, string medName,

@@ -1,12 +1,14 @@
 using System.Windows;
 using MediDesk.Desktop.Data;
 using MediDesk.Desktop.Models;
+using MediDesk.Desktop.Services;
 
 namespace MediDesk.Desktop;
 
 public partial class App : Application
 {
     public static PharmacyRepository Repository { get; private set; } = null!;
+    public static FirebaseSyncService SyncService { get; private set; } = null!;
     public static UserAccount? CurrentUser { get; set; }
     public static PharmacySettings Settings { get; set; } = new();
 
@@ -28,8 +30,16 @@ public partial class App : Application
         db.InitializeAndSeed();
         Repository = new PharmacyRepository(db);
         Settings = Repository.LoadSettings();
+        SyncService = new FirebaseSyncService(Repository);
+        SyncService.StartRealtimeLoop();
 
         ApplyTheme(Settings.ThemeMode);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        SyncService?.Dispose();
+        base.OnExit(e);
     }
 
     public static void ApplyTheme(string themeMode)

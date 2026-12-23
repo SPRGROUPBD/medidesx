@@ -15,6 +15,23 @@ public partial class MainWindow : Window
         InitializeComponent();
         RefreshChrome();
         NavigateTo("DASHBOARD");
+        if (App.SyncService != null)
+            App.SyncService.RemoteDataApplied += OnRemoteDataApplied;
+        Closed += (_, _) =>
+        {
+            if (App.SyncService != null)
+                App.SyncService.RemoteDataApplied -= OnRemoteDataApplied;
+        };
+    }
+
+    private void OnRemoteDataApplied()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            RefreshChrome();
+            if (_activeSection != "POS")
+                NavigateTo(_activeSection);
+        });
     }
 
     public void RefreshChrome()

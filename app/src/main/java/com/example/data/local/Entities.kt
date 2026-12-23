@@ -35,6 +35,7 @@ data class Medicine(
     val unitLabel: String = "Strip",
     val minStockAlert: Int = 15,
     val vatPercent: Double = 0.0,
+    val rackNo: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 

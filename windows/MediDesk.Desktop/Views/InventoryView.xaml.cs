@@ -35,7 +35,8 @@ public partial class InventoryView : UserControl
                 m.BrandName.ToLowerInvariant().Contains(q) ||
                 m.GenericName.ToLowerInvariant().Contains(q) ||
                 m.Barcode.ToLowerInvariant().Contains(q) ||
-                m.Manufacturer.ToLowerInvariant().Contains(q)).ToList();
+                m.Manufacturer.ToLowerInvariant().Contains(q) ||
+                m.RackNo.ToLowerInvariant().Contains(q)).ToList();
     }
 
     private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
@@ -86,6 +87,7 @@ public partial class InventoryView : UserControl
         var txtCat = MakeField("Category", "General");
         var txtStrength = MakeField("Strength", "");
         var txtBarcode = MakeField("Barcode", "");
+        var txtRack = MakeField("Rack No. (e.g., R-01)", "");
         var txtUnit = MakeField("Unit Label", PharmacyHelpers.DefaultUnitForDosageForm("Tablet"));
         var txtMinStock = MakeField("Min Stock Alert", "15");
 
@@ -118,6 +120,7 @@ public partial class InventoryView : UserControl
                 DosageForm = form,
                 Strength = txtStrength.Text.Trim(),
                 Barcode = txtBarcode.Text.Trim(),
+                RackNo = txtRack.Text.Trim(),
                 UnitLabel = string.IsNullOrWhiteSpace(txtUnit.Text) ? PharmacyHelpers.DefaultUnitForDosageForm(form) : txtUnit.Text.Trim(),
                 MinStockAlert = int.TryParse(txtMinStock.Text, out var ms) ? ms : 15
             }, actor);

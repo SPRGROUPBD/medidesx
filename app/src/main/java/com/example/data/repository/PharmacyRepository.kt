@@ -254,8 +254,9 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
         lines: List<CartLineRequest>,
         customerId: Long?,
         customerName: String,
+        customerPhone: String = "",
         discountAmount: Double,
-        vatPercent: Double,
+        vatPercent: Double = 0.0,
         cashPaid: Double,
         bkashPaid: Double,
         nagadPaid: Double,
@@ -311,8 +312,41 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
             // Adjust cash received for change given back so cash book stays exact
             val effectiveCashIn = (cashPaid - changeAmount).coerceAtLeast(0.0)
 
-            if (dueAmount > 0.01 && customerId == null) {
-                error("Select a customer account to record due balance (${"%.2f".format(dueAmount)})")
+            val cleanName = customerName.trim()
+            val cleanPhone = customerPhone.trim()
+            var finalCustomerId: Long? = customerId
+            var finalCustomerName = cleanName.ifBlank { "Walk-in Customer" }
+
+            // Auto-match existing customer or auto-save new prescription customer on checkout
+            val isNamedCustomer = cleanName.isNotBlank() &&
+                !cleanName.equals("Walk-in Customer", ignoreCase = true) &&
+                cleanName != "সাধারণ ক্রেতা"
+            if (finalCustomerId == null && isNamedCustomer) {
+                val matched = (if (cleanPhone.isNotBlank()) dao.findCustomerByPhone(cleanPhone) else null)
+                    ?: dao.findCustomerByName(cleanName)
+                if (matched != null) {
+                    finalCustomerId = matched.id
+                    finalCustomerName = matched.name
+                    if (matched.phone.isBlank() && cleanPhone.isNotBlank()) {
+                        dao.updateCustomer(matched.copy(phone = cleanPhone))
+                    }
+                } else {
+                    val newCustId = dao.insertCustomer(
+                        Customer(
+                            name = cleanName,
+                            phone = cleanPhone,
+                            dueBalance = 0.0,
+                            totalPurchased = 0.0,
+                            notes = "Auto-saved from POS prescription"
+                        )
+                    )
+                    finalCustomerId = newCustId
+                    finalCustomerName = cleanName
+                }
+            }
+
+            if (dueAmount > 0.01 && finalCustomerId == null) {
+                error("Enter or select a customer name to record due balance (${"%.2f".format(dueAmount)})")
             }
 
             val nextNo = 1001 + dao.countSales()
@@ -321,8 +355,8 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
             val sale = Sale(
                 invoiceNo = invoiceNo,
                 clientRequestId = clientRequestId,
-                customerId = customerId,
-                customerName = customerName.ifBlank { "Walk-in Customer" },
+                customerId = finalCustomerId,
+                customerName = finalCustomerName,
                 subtotal = subtotal,
                 discountAmount = cleanDiscount,
                 vatAmount = vatAmount,
@@ -386,11 +420,12 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
                 )
             }
 
-            if (customerId != null) {
-                val cust = dao.getCustomerById(customerId)
+            if (finalCustomerId != null) {
+                val cust = dao.getCustomerById(finalCustomerId)
                 if (cust != null) {
                     dao.updateCustomer(
                         cust.copy(
+                            phone = if (cust.phone.isBlank() && cleanPhone.isNotBlank()) cleanPhone else cust.phone,
                             dueBalance = cust.dueBalance + dueAmount,
                             totalPurchased = cust.totalPurchased + netTotal
                         )
@@ -400,13 +435,13 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
 
             // Record only ACTUAL received cash/digital payments (never unpaid due!)
             if (effectiveCashIn > 0.009) {
-                dao.insertPayment(PaymentRecord(direction = "IN", partyType = "SALE", partyId = customerId, partyName = customerName, refNo = invoiceNo, amount = effectiveCashIn, method = "CASH", createdBy = actor.displayName))
+                dao.insertPayment(PaymentRecord(direction = "IN", partyType = "SALE", partyId = finalCustomerId, partyName = finalCustomerName, refNo = invoiceNo, amount = effectiveCashIn, method = "CASH", createdBy = actor.displayName))
             }
             if (bkashPaid > 0.009) {
-                dao.insertPayment(PaymentRecord(direction = "IN", partyType = "SALE", partyId = customerId, partyName = customerName, refNo = invoiceNo, amount = bkashPaid, method = "BKASH", createdBy = actor.displayName))
+                dao.insertPayment(PaymentRecord(direction = "IN", partyType = "SALE", partyId = finalCustomerId, partyName = finalCustomerName, refNo = invoiceNo, amount = bkashPaid, method = "BKASH", createdBy = actor.displayName))
             }
             if (nagadPaid > 0.009) {
-                dao.insertPayment(PaymentRecord(direction = "IN", partyType = "SALE", partyId = customerId, partyName = customerName, refNo = invoiceNo, amount = nagadPaid, method = "NAGAD", createdBy = actor.displayName))
+                dao.insertPayment(PaymentRecord(direction = "IN", partyType = "SALE", partyId = finalCustomerId, partyName = finalCustomerName, refNo = invoiceNo, amount = nagadPaid, method = "NAGAD", createdBy = actor.displayName))
             }
 
             dao.insertAuditLog(
@@ -783,7 +818,7 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
                 put("id", m.id); put("brandName", m.brandName); put("genericName", m.genericName)
                 put("manufacturer", m.manufacturer); put("category", m.category); put("dosageForm", m.dosageForm)
                 put("strength", m.strength); put("barcode", m.barcode); put("unitLabel", m.unitLabel)
-                put("minStockAlert", m.minStockAlert); put("vatPercent", m.vatPercent)
+                put("minStockAlert", m.minStockAlert); put("vatPercent", m.vatPercent); put("rackNo", m.rackNo)
             })
         }
         root.put("medicines", medsArr)
@@ -881,7 +916,7 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
             root.optJSONArray("medicines")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    dao.insertMedicine(Medicine(id = o.getLong("id"), brandName = o.getString("brandName"), genericName = o.getString("genericName"), manufacturer = o.optString("manufacturer"), category = o.optString("category"), dosageForm = o.optString("dosageForm", "Tablet"), strength = o.optString("strength"), barcode = o.optString("barcode"), unitLabel = o.optString("unitLabel", "Strip"), minStockAlert = o.optInt("minStockAlert", 15), vatPercent = o.optDouble("vatPercent", 0.0)))
+                    dao.insertMedicine(Medicine(id = o.getLong("id"), brandName = o.getString("brandName"), genericName = o.getString("genericName"), manufacturer = o.optString("manufacturer"), category = o.optString("category"), dosageForm = o.optString("dosageForm", "Tablet"), strength = o.optString("strength"), barcode = o.optString("barcode"), unitLabel = o.optString("unitLabel", "Strip"), minStockAlert = o.optInt("minStockAlert", 15), vatPercent = o.optDouble("vatPercent", 0.0), rackNo = o.optString("rackNo", "")))
                     count++
                 }
             }

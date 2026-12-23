@@ -612,10 +612,13 @@ private fun AlertRow(title: String, subtitle: String, badge: String, fg: Color, 
 fun SettingsScreen(
     role: UserRole,
     settings: PharmacySettings,
+    syncStatus: com.example.data.remote.CloudSyncStatus,
     onBack: () -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
     onThemeChange: (ThemePreference) -> Unit,
     onSaveProfile: (String, String, String, String, Double, Int, String) -> Unit,
+    onPushCloud: () -> Unit,
+    onPullCloud: () -> Unit,
     onExportBackup: () -> Unit,
     onRestoreBackup: (String, () -> Unit) -> Unit
 ) {
@@ -698,6 +701,58 @@ fun SettingsScreen(
                 }
             }
 
+            // Firebase Cloud Sync card
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                val (badgeLabel, badgeFg, badgeBg) = when (syncStatus.state) {
+                    com.example.data.remote.CloudSyncState.SYNCED -> Triple("SYNCED", StatusSuccess, MintContainer)
+                    com.example.data.remote.CloudSyncState.SYNCING -> Triple("SYNCING", EmeraldPrimary, MintContainer)
+                    com.example.data.remote.CloudSyncState.OFFLINE -> Triple("OFFLINE", StatusWarning, StatusWarningBg)
+                    com.example.data.remote.CloudSyncState.ERROR -> Triple("ERROR", StatusDanger, StatusDangerBg)
+                    com.example.data.remote.CloudSyncState.IDLE -> Triple("READY", InkSecondary, MaterialTheme.colorScheme.surfaceVariant)
+                }
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (settings.language == AppLanguage.BN) "ক্লাউড সিঙ্ক (Firebase RTDB)" else "Cloud Sync (Firebase RTDB)",
+                            fontWeight = FontWeight.Bold
+                        )
+                        StatusPill(badgeLabel, badgeFg, badgeBg)
+                    }
+                    Text(
+                        "${syncStatus.message} • Last: ${syncStatus.lastSyncedFormatted}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Project: chat-881cc (/medidesk)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onPushCloud,
+                            modifier = Modifier.weight(1f).testTag("push_cloud_button")
+                        ) {
+                            Text(if (settings.language == AppLanguage.BN) "ক্লাউডে পাঠান" else "Push Now")
+                        }
+                        OutlinedButton(
+                            onClick = onPullCloud,
+                            modifier = Modifier.weight(1f).testTag("pull_cloud_button")
+                        ) {
+                            Text(if (settings.language == AppLanguage.BN) "ক্লাউড থেকে নিন" else "Pull Now")
+                        }
+                    }
+                }
+            }
+
             // Backup & Restore
             if (role.canBackupRestore) {
                 Surface(
@@ -707,7 +762,6 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(s.backupRestore, fontWeight = FontWeight.Bold)
-                        Text(s.localModeNotice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onExportBackup, modifier = Modifier.weight(1f)) { Text(s.exportBackup) }
                             OutlinedButton(onClick = { restoreLauncher.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f)) { Text(s.importBackup) }

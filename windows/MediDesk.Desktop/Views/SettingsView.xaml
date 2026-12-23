@@ -45,6 +45,18 @@
                 </StackPanel>
             </Border>
 
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="Cloud Sync (Firebase Realtime Database)" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                    <TextBlock x:Name="TxtSyncStatus" Text="Status: Ready" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                    <TextBlock x:Name="TxtSyncMeta" Text="Project: chat-881cc (/medidesk) • Last sync: Never" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="BtnPushCloud" Content="Push to Cloud Now" Style="{StaticResource PrimaryButton}" Margin="0,0,10,0" Click="BtnPushCloud_Click"/>
+                        <Button x:Name="BtnPullCloud" Content="Pull from Cloud Now" Style="{StaticResource OutlineButton}" Click="BtnPullCloud_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
             <Border Style="{StaticResource CardBorder}">
                 <StackPanel>
                     <TextBlock Text="Local Database Backup &amp; Export" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>

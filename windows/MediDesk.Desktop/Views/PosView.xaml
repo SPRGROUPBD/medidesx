@@ -37,13 +37,14 @@
 
                 <DataGrid x:Name="GridMedicines" Grid.Row="2" MouseDoubleClick="GridMedicines_Select">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Brand" Binding="{Binding BrandName}" Width="130"/>
+                        <DataGridTextColumn Header="Brand" Binding="{Binding BrandName}" Width="125"/>
                         <DataGridTextColumn Header="Generic" Binding="{Binding GenericName}" Width="*"/>
-                        <DataGridTextColumn Header="Form" Binding="{Binding DosageForm}" Width="82"/>
-                        <DataGridTextColumn Header="Unit" Binding="{Binding UnitLabel}" Width="78"/>
-                        <DataGridTextColumn Header="Stock" Binding="{Binding StockSummary}" Width="66"/>
-                        <DataGridTextColumn Header="Price" Binding="{Binding DefaultSellPrice, StringFormat='Tk {0:0}'}" Width="68"/>
-                        <DataGridTextColumn Header="Status" Binding="{Binding StatusLabel}" Width="76"/>
+                        <DataGridTextColumn Header="Form" Binding="{Binding DosageForm}" Width="78"/>
+                        <DataGridTextColumn Header="Rack" Binding="{Binding RackNo}" Width="58"/>
+                        <DataGridTextColumn Header="Unit" Binding="{Binding UnitLabel}" Width="74"/>
+                        <DataGridTextColumn Header="Stock" Binding="{Binding StockSummary}" Width="62"/>
+                        <DataGridTextColumn Header="Price" Binding="{Binding DefaultSellPrice, StringFormat='Tk {0:0}'}" Width="64"/>
+                        <DataGridTextColumn Header="Status" Binding="{Binding StatusLabel}" Width="72"/>
                         <DataGridTemplateColumn Header="Action" Width="70">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
@@ -87,25 +88,40 @@
 
                 <!-- Payment Summary -->
                 <StackPanel Grid.Row="2">
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Existing Customer" FontSize="11.5" Style="{StaticResource MutedText}"/>
+                            <ComboBox x:Name="CmbCustomer" Height="32" SelectionChanged="CmbCustomer_SelectionChanged"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Phone (Optional)" FontSize="11.5" Style="{StaticResource MutedText}"/>
+                            <TextBox x:Name="TxtCustomerPhone" Style="{StaticResource ModernTextBox}" Height="32"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <StackPanel Margin="0,0,0,8">
+                        <TextBlock Text="Prescription / Customer Name (auto-saves on checkout)" FontSize="11.5" Style="{StaticResource MutedText}"/>
+                        <TextBox x:Name="TxtCustomerName" Style="{StaticResource ModernTextBox}" Height="32"/>
+                    </StackPanel>
+
                     <Grid Margin="0,0,0,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="100"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="85"/>
+                            <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="Customer (for Due)" FontSize="11.5" Style="{StaticResource MutedText}"/>
-                            <ComboBox x:Name="CmbCustomer" Height="32"/>
+                            <TextBlock Text="Discount (%)" FontSize="11.5" Style="{StaticResource MutedText}"/>
+                            <TextBox x:Name="TxtDiscountPct" Text="0" Style="{StaticResource ModernTextBox}" Height="32" TextChanged="PaymentField_Changed"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <TextBlock Text="Discount (Tk)" FontSize="11.5" Style="{StaticResource MutedText}"/>
-                            <TextBox x:Name="TxtDiscount" Text="0" Style="{StaticResource ModernTextBox}" Height="32" TextChanged="PaymentField_Changed"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="4">
-                            <TextBlock Text="VAT (%)" FontSize="11.5" Style="{StaticResource MutedText}"/>
-                            <TextBox x:Name="TxtVat" Text="0" Style="{StaticResource ModernTextBox}" Height="32" TextChanged="PaymentField_Changed"/>
+                            <TextBlock Text="Flat Discount (Tk)" FontSize="11.5" Style="{StaticResource MutedText}"/>
+                            <TextBox x:Name="TxtFlatDiscount" Text="0" Style="{StaticResource ModernTextBox}" Height="32" TextChanged="PaymentField_Changed"/>
                         </StackPanel>
                     </Grid>
 

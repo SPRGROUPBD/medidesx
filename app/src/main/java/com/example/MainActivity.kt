@@ -116,6 +116,7 @@ private fun MediDeskRoot(vm: MainViewModel) {
                 val payables by vm.totalPayables.collectAsStateWithLifecycle()
                 val chartPoints by vm.last7DaysChart.collectAsStateWithLifecycle()
                 val openScanner by vm.openScannerTrigger.collectAsStateWithLifecycle()
+                val syncStatus by vm.syncStatus.collectAsStateWithLifecycle()
 
                 val lowCount = medicinesWithStock.count { it.isLowStock }
                 val nearCount = medicinesWithStock.count { it.isNearExpiry }
@@ -187,8 +188,8 @@ private fun MediDeskRoot(vm: MainViewModel) {
                                     onUpdateQty = vm::updateCartQty,
                                     onSetQty = vm::setCartQty,
                                     onClearCart = vm::clearCart,
-                                    onCheckout = { c, d, v, cash, bk, ng, ov, note ->
-                                        vm.checkoutSale(c, d, v, cash, bk, ng, ov, note) {}
+                                    onCheckout = { c, cName, cPhone, totalDisc, cash, bk, ng, ov, note ->
+                                        vm.checkoutSale(c, cName, cPhone, totalDisc, cash, bk, ng, ov, note) {}
                                     }
                                 )
                                 AppTab.INVENTORY -> InventoryScreen(
@@ -277,10 +278,13 @@ private fun MediDeskRoot(vm: MainViewModel) {
                                     MoreSection.SETTINGS -> SettingsScreen(
                                         role = role,
                                         settings = settings,
+                                        syncStatus = syncStatus,
                                         onBack = { moreSection = MoreSection.HUB },
                                         onLanguageChange = vm::setLanguage,
                                         onThemeChange = vm::setTheme,
                                         onSaveProfile = vm::saveProfile,
+                                        onPushCloud = vm::pushToCloudNow,
+                                        onPullCloud = vm::pullFromCloudNow,
                                         onExportBackup = vm::exportBackupAndShare,
                                         onRestoreBackup = vm::restoreBackupJson
                                     )

@@ -72,7 +72,8 @@ fun InventoryScreen(
             val matchQ = q.isEmpty() ||
                 m.medicine.brandName.lowercase().contains(q) ||
                 m.medicine.genericName.lowercase().contains(q) ||
-                m.medicine.barcode.lowercase().contains(q)
+                m.medicine.barcode.lowercase().contains(q) ||
+                m.medicine.rackNo.lowercase().contains(q)
             matchFilter && matchQ
         }
     }
@@ -164,6 +165,13 @@ fun InventoryScreen(
                                                     if (mws.isLowStock) StatusWarning else StatusSuccess,
                                                     if (mws.isLowStock) StatusWarningBg else StatusSuccessBg
                                                 )
+                                                if (med.rackNo.isNotBlank()) {
+                                                    StatusPill(
+                                                        "${s.rackNo}: ${med.rackNo}",
+                                                        StatusInfo,
+                                                        StatusInfoBg
+                                                    )
+                                                }
                                                 if (mws.isNearExpiry) StatusPill(s.nearExpiry, StatusWarning, StatusWarningBg)
                                                 if (mws.hasExpiredBatch) StatusPill(s.expired, StatusDanger, StatusDangerBg)
                                             }
@@ -182,7 +190,11 @@ fun InventoryScreen(
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             HorizontalDivider()
-                                            Text("Barcode: ${med.barcode} • ${med.manufacturer}", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily)
+                                            Text(
+                                                "Barcode: ${med.barcode} • ${med.manufacturer}${if (med.rackNo.isNotBlank()) " • ${s.rackNo}: ${med.rackNo}" else ""}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = MonoFontFamily
+                                            )
                                             mws.batches.forEach { b ->
                                                 val expired = b.expiryDate < todayIso
                                                 Surface(
@@ -322,6 +334,7 @@ private fun AddEditMedicineDialog(
     var strength by remember { mutableStateOf(initial?.strength ?: "") }
     var barcode by remember { mutableStateOf(initial?.barcode ?: "") }
     var unit by remember { mutableStateOf(initial?.unitLabel ?: defaultUnitForDosageForm(dosageForm)) }
+    var rackNo by remember { mutableStateOf(initial?.rackNo ?: "") }
     var minStock by remember { mutableStateOf((initial?.minStockAlert ?: 15).toString()) }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -355,7 +368,17 @@ private fun AddEditMedicineDialog(
                     OutlinedTextField(category, { category = it }, label = { Text(s.category) }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(strength, { strength = it }, label = { Text("Strength") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(barcode, { barcode = it }, label = { Text(s.barcode) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(barcode, { barcode = it }, label = { Text(s.barcode) }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        rackNo,
+                        { rackNo = it },
+                        label = { Text(s.rackNo) },
+                        placeholder = { Text("R-01") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.75f).testTag("medicine_rack_input")
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(unit, { unit = it }, label = { Text("Unit") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(minStock, { minStock = it }, label = { Text(s.minStock) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
@@ -375,6 +398,7 @@ private fun AddEditMedicineDialog(
                                     strength = strength,
                                     barcode = barcode,
                                     unitLabel = unit,
+                                    rackNo = rackNo.trim(),
                                     minStockAlert = minStock.toIntOrNull() ?: 15
                                 )
                             )

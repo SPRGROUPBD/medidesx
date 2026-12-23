@@ -63,8 +63,9 @@ fun PosScreen(
     onClearCart: () -> Unit,
     onCheckout: (
         customer: Customer?,
-        discount: Double,
-        vatPercent: Double,
+        customerName: String,
+        customerPhone: String,
+        totalDiscount: Double,
         cash: Double,
         bkash: Double,
         nagad: Double,
@@ -96,7 +97,8 @@ fun PosScreen(
                 it.medicine.genericName.lowercase().contains(q) ||
                 it.medicine.barcode.lowercase().contains(q) ||
                 it.medicine.manufacturer.lowercase().contains(q) ||
-                it.medicine.dosageForm.lowercase().contains(q)
+                it.medicine.dosageForm.lowercase().contains(q) ||
+                it.medicine.rackNo.lowercase().contains(q)
             matchForm && matchQ
         }
     }
@@ -289,6 +291,9 @@ fun PosScreen(
                                                 else -> StatusSuccessBg
                                             }
                                         )
+                                        if (med.rackNo.isNotBlank()) {
+                                            StatusPill("${s.rackNo}: ${med.rackNo}", StatusInfo, StatusInfoBg)
+                                        }
                                         if (ppp > 1) {
                                             StatusPill("${formatTaka(perPcPrice)}/${s.pcsShort}", StatusInfo, StatusInfoBg)
                                         }
@@ -512,8 +517,8 @@ fun PosScreen(
             cart = cart,
             customers = customers,
             onDismiss = { showCheckout = false },
-            onConfirm = { cust, disc, vat, cash, bkash, nagad, overrideNeg, note ->
-                onCheckout(cust, disc, vat, cash, bkash, nagad, overrideNeg, note)
+            onConfirm = { cust, cName, cPhone, totalDisc, cash, bkash, nagad, overrideNeg, note ->
+                onCheckout(cust, cName, cPhone, totalDisc, cash, bkash, nagad, overrideNeg, note)
                 showCheckout = false
             }
         )
@@ -603,7 +608,7 @@ private fun QuantityAndCourseDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "${med.genericName} • ${med.unitLabel}",
+                            "${med.genericName} • ${med.unitLabel}${if (med.rackNo.isNotBlank()) " • ${s.rackNo}: ${med.rackNo}" else ""}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -877,20 +882,22 @@ private fun CheckoutDialog(
     cart: List<CartItem>,
     customers: List<Customer>,
     onDismiss: () -> Unit,
-    onConfirm: (Customer?, Double, Double, Double, Double, Double, Boolean, String) -> Unit
+    onConfirm: (Customer?, String, String, Double, Double, Double, Double, Boolean, String) -> Unit
 ) {
     val s = LocalAppStrings.current
     val subtotal = cart.sumOf { it.lineTotal }
-    var discountStr by remember { mutableStateOf("0") }
-    var vatStr by remember { mutableStateOf(settings.defaultVatPercent.toString()) }
+    var discPctStr by remember { mutableStateOf("0") }
+    var flatDiscStr by remember { mutableStateOf("0") }
     var selectedCustomer by remember { mutableStateOf<Customer?>(null) }
+    var customerNameInput by remember { mutableStateOf("") }
+    var customerPhoneInput by remember { mutableStateOf("") }
     var custExpanded by remember { mutableStateOf(false) }
 
-    val discount = discountStr.toDoubleOrNull()?.coerceIn(0.0, subtotal) ?: 0.0
-    val vatPct = vatStr.toDoubleOrNull()?.coerceIn(0.0, 30.0) ?: 0.0
-    val taxable = (subtotal - discount).coerceAtLeast(0.0)
-    val vatAmt = taxable * (vatPct / 100.0)
-    val netTotal = taxable + vatAmt
+    val discPct = discPctStr.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
+    val flatDisc = flatDiscStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val pctDiscAmt = subtotal * (discPct / 100.0)
+    val totalDiscount = (pctDiscAmt + flatDisc).coerceIn(0.0, subtotal)
+    val netTotal = (subtotal - totalDiscount).coerceAtLeast(0.0)
 
     var cashStr by remember { mutableStateOf("%.0f".format(netTotal)) }
     var bkashStr by remember { mutableStateOf("0") }
@@ -919,6 +926,7 @@ private fun CheckoutDialog(
             ) {
                 Text(s.checkout, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
+                // Existing customer quick picker
                 ExposedDropdownMenuBox(
                     expanded = custExpanded,
                     onExpandedChange = { custExpanded = !custExpanded }
@@ -934,33 +942,72 @@ private fun CheckoutDialog(
                     ExposedDropdownMenu(expanded = custExpanded, onDismissRequest = { custExpanded = false }) {
                         DropdownMenuItem(
                             text = { Text(s.walkInCustomer) },
-                            onClick = { selectedCustomer = null; custExpanded = false }
+                            onClick = {
+                                selectedCustomer = null
+                                customerNameInput = ""
+                                customerPhoneInput = ""
+                                custExpanded = false
+                            }
                         )
                         customers.forEach { c ->
                             DropdownMenuItem(
                                 text = { Text("${c.name} • ${c.phone}") },
-                                onClick = { selectedCustomer = c; custExpanded = false }
+                                onClick = {
+                                    selectedCustomer = c
+                                    customerNameInput = c.name
+                                    customerPhoneInput = c.phone
+                                    custExpanded = false
+                                }
                             )
                         }
                     }
                 }
 
+                // Free-text prescription / customer name & phone (auto-saved on checkout)
+                OutlinedTextField(
+                    value = customerNameInput,
+                    onValueChange = {
+                        customerNameInput = it
+                        if (selectedCustomer != null && !selectedCustomer!!.name.equals(it.trim(), ignoreCase = true)) {
+                            selectedCustomer = null
+                        }
+                    },
+                    label = { Text(s.customerNameOptional) },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.PersonAdd, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth().testTag("checkout_customer_name_input")
+                )
+                OutlinedTextField(
+                    value = customerPhoneInput,
+                    onValueChange = { customerPhoneInput = it },
+                    label = { Text(s.customerPhoneOptional) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth().testTag("checkout_customer_phone_input")
+                )
+                Text(
+                    s.autoSaveCustomerHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = discountStr,
-                        onValueChange = { discountStr = it },
-                        label = { Text("${s.discount} (৳)") },
+                        value = discPctStr,
+                        onValueChange = { discPctStr = it },
+                        label = { Text(s.discountPercent) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).testTag("checkout_discount_pct_input")
                     )
                     OutlinedTextField(
-                        value = vatStr,
-                        onValueChange = { vatStr = it },
-                        label = { Text("${s.vat} (%)") },
+                        value = flatDiscStr,
+                        onValueChange = { flatDiscStr = it },
+                        label = { Text(s.flatDiscount) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).testTag("checkout_flat_discount_input")
                     )
                 }
 
@@ -969,19 +1016,32 @@ private fun CheckoutDialog(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(s.netTotal, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            formatTaka(netTotal),
-                            fontFamily = MonoFontFamily,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = EmeraldPrimary
-                        )
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(s.subtotal, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(formatTaka(subtotal), fontFamily = MonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (totalDiscount > 0.009) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(s.discount, style = MaterialTheme.typography.bodySmall, color = StatusDanger)
+                                Text("-${formatTaka(totalDiscount)}", fontFamily = MonoFontFamily, style = MaterialTheme.typography.bodySmall, color = StatusDanger)
+                            }
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(s.netTotal, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                formatTaka(netTotal),
+                                fontFamily = MonoFontFamily,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldPrimary
+                            )
+                        }
                     }
                 }
 
@@ -1040,7 +1100,19 @@ private fun CheckoutDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text(s.cancel) }
                     Button(
-                        onClick = { onConfirm(selectedCustomer, discount, vatPct, cash, bkash, nagad, allowNegOverride, note) },
+                        onClick = {
+                            onConfirm(
+                                selectedCustomer,
+                                customerNameInput.trim(),
+                                customerPhoneInput.trim(),
+                                totalDiscount,
+                                cash,
+                                bkash,
+                                nagad,
+                                allowNegOverride,
+                                note
+                            )
+                        },
                         modifier = Modifier.weight(1f).testTag("confirm_sale_button")
                     ) {
                         Text(s.completeSale, maxLines = 1)

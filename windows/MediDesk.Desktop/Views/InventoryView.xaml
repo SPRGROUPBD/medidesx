@@ -24,13 +24,14 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Brand" Binding="{Binding BrandName}" Width="145"/>
                         <DataGridTextColumn Header="Generic" Binding="{Binding GenericName}" Width="*"/>
-                        <DataGridTextColumn Header="Form" Binding="{Binding DosageForm}" Width="92"/>
-                        <DataGridTextColumn Header="Manufacturer" Binding="{Binding Manufacturer}" Width="135"/>
-                        <DataGridTextColumn Header="Unit" Binding="{Binding UnitLabel}" Width="88"/>
-                        <DataGridTextColumn Header="Stock" Binding="{Binding StockSummary}" Width="82"/>
-                        <DataGridTextColumn Header="Nearest Exp" Binding="{Binding NearestExpiry}" Width="102"/>
-                        <DataGridTextColumn Header="Sell Price" Binding="{Binding DefaultSellPrice, StringFormat='Tk {0:0.00}'}" Width="92"/>
-                        <DataGridTextColumn Header="Status" Binding="{Binding StatusLabel}" Width="90"/>
+                        <DataGridTextColumn Header="Form" Binding="{Binding DosageForm}" Width="88"/>
+                        <DataGridTextColumn Header="Rack" Binding="{Binding RackNo}" Width="66"/>
+                        <DataGridTextColumn Header="Manufacturer" Binding="{Binding Manufacturer}" Width="125"/>
+                        <DataGridTextColumn Header="Unit" Binding="{Binding UnitLabel}" Width="84"/>
+                        <DataGridTextColumn Header="Stock" Binding="{Binding StockSummary}" Width="78"/>
+                        <DataGridTextColumn Header="Nearest Exp" Binding="{Binding NearestExpiry}" Width="98"/>
+                        <DataGridTextColumn Header="Sell Price" Binding="{Binding DefaultSellPrice, StringFormat='Tk {0:0.00}'}" Width="88"/>
+                        <DataGridTextColumn Header="Status" Binding="{Binding StatusLabel}" Width="86"/>
                     </DataGrid.Columns>
                 </DataGrid>
 

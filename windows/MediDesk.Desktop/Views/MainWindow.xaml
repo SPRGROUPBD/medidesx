@@ -55,7 +55,7 @@
                 <!-- Staff Footer -->
                 <Border Grid.Row="2" Background="#053827" Padding="14,12">
                     <StackPanel>
-                        <TextBlock x:Name="TxtStaffName" Text="Dr. Sajjad" Foreground="#FFFFFF" FontWeight="SemiBold" FontSize="13"/>
+                        <TextBlock x:Name="TxtStaffName" Text="Super Admin" Foreground="#FFFFFF" FontWeight="SemiBold" FontSize="13"/>
                         <TextBlock x:Name="TxtStaffRole" Text="Super Admin" Foreground="{DynamicResource SidebarMuted}" FontSize="11.5" Margin="0,1,0,10"/>
                         <Button x:Name="BtnLogout" Content="Sign Out" Style="{StaticResource OutlineButton}" Padding="10,6" Click="BtnLogout_Click"/>
                     </StackPanel>

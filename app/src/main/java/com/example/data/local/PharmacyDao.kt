@@ -85,6 +85,12 @@ interface PharmacyDao {
     @Query("SELECT * FROM customers WHERE id = :id LIMIT 1")
     suspend fun getCustomerById(id: Long): Customer?
 
+    @Query("SELECT * FROM customers WHERE lower(trim(name)) = lower(trim(:name)) LIMIT 1")
+    suspend fun findCustomerByName(name: String): Customer?
+
+    @Query("SELECT * FROM customers WHERE trim(phone) != '' AND trim(phone) = trim(:phone) LIMIT 1")
+    suspend fun findCustomerByPhone(phone: String): Customer?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCustomer(customer: Customer): Long
 
@@ -235,4 +241,34 @@ interface PharmacyDao {
     suspend fun clearCustomers()
     @Query("DELETE FROM suppliers")
     suspend fun clearSuppliers()
+    @Query("DELETE FROM users")
+    suspend fun clearUsers()
+    @Query("SELECT * FROM users ORDER BY id ASC")
+    suspend fun getAllUsersOnce(): List<UserAccount>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertUsersReplace(items: List<UserAccount>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMedicinesReplace(items: List<Medicine>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBatchesReplace(items: List<MedicineBatch>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCustomersReplace(items: List<Customer>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSuppliersReplace(items: List<Supplier>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSalesReplace(items: List<Sale>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSaleItemsReplace(items: List<SaleItem>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchasesReplace(items: List<Purchase>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseItemsReplace(items: List<PurchaseItem>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExpensesReplace(items: List<Expense>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPaymentsReplace(items: List<PaymentRecord>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStockLedgerReplace(items: List<StockLedgerEntry>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLogsReplace(items: List<AuditLog>)
 }

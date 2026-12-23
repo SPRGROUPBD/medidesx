@@ -179,7 +179,13 @@ data class AppStrings(
     val availableLabel: String,
     val perUnitPrice: String,
     val dosageForm: String,
-    val selectRole: String
+    val selectRole: String,
+    val rackNo: String,
+    val discountPercent: String,
+    val flatDiscount: String,
+    val customerNameOptional: String,
+    val customerPhoneOptional: String,
+    val autoSaveCustomerHint: String
 )
 
 val EnglishStrings = AppStrings(
@@ -341,7 +347,13 @@ val EnglishStrings = AppStrings(
     availableLabel = "Available",
     perUnitPrice = "Unit Price",
     dosageForm = "Dosage Form",
-    selectRole = "Select Employee Role"
+    selectRole = "Select Employee Role",
+    rackNo = "Rack No.",
+    discountPercent = "Discount (%)",
+    flatDiscount = "Flat Discount (৳)",
+    customerNameOptional = "Prescription / Customer Name",
+    customerPhoneOptional = "Phone (optional)",
+    autoSaveCustomerHint = "New customer name will be saved automatically on checkout"
 )
 
 val BengaliStrings = AppStrings(
@@ -503,7 +515,13 @@ val BengaliStrings = AppStrings(
     availableLabel = "মজুদ",
     perUnitPrice = "প্রতি দর",
     dosageForm = "ওষুধের ধরন",
-    selectRole = "কর্মচারীর রোল নির্বাচন করুন"
+    selectRole = "কর্মচারীর রোল নির্বাচন করুন",
+    rackNo = "র‍্যাক নং",
+    discountPercent = "ছাড় (%)",
+    flatDiscount = "ফ্ল্যাট ছাড় (৳)",
+    customerNameOptional = "রোগী / ক্রেতার নাম (প্রেসক্রিপশন)",
+    customerPhoneOptional = "ফোন (ঐচ্ছিক)",
+    autoSaveCustomerHint = "নতুন নাম লিখলে চেকআউটের পর কাস্টমার অটো সেভ হবে"
 )
 
 val LocalAppStrings = compositionLocalOf { EnglishStrings }

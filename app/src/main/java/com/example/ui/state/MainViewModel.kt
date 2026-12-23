@@ -72,6 +72,8 @@ data class PeriodFinancials(
 class MainViewModel(private val container: AppContainer) : ViewModel() {
     private val repo = container.repository
     private val prefs = container.preferences
+    val syncManager = container.syncManager
+    val syncStatus = syncManager.status
     val exportManager = container.exportManager
     val notificationHelper = container.notificationHelper
 
@@ -306,6 +308,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     fun setOpeningCash(amount: Double) {
         viewModelScope.launch {
             prefs.setOpeningCash(amount.coerceAtLeast(0.0))
+            syncManager.schedulePush()
             emitMsg("Opening cash updated")
         }
     }
@@ -313,7 +316,24 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     fun saveProfile(name: String, address: String, phone: String, license: String, vat: Double, widthMm: Int, footer: String) {
         viewModelScope.launch {
             prefs.updateProfile(name, address, phone, license, vat, widthMm, footer)
+            syncManager.schedulePush()
             emitMsg("Pharmacy settings saved")
+        }
+    }
+
+    fun pushToCloudNow() {
+        viewModelScope.launch {
+            syncManager.pushAllNow()
+                .onSuccess { emitMsg("Cloud backup synced to Firebase") }
+                .onFailure { emitMsg(it.message ?: "Cloud push failed") }
+        }
+    }
+
+    fun pullFromCloudNow() {
+        viewModelScope.launch {
+            syncManager.pullNow()
+                .onSuccess { emitMsg("Latest data pulled from Firebase") }
+                .onFailure { emitMsg(it.message ?: "Cloud pull failed") }
         }
     }
 
@@ -449,8 +469,9 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     fun checkoutSale(
         customer: Customer?,
+        customerName: String,
+        customerPhone: String,
         discountAmount: Double,
-        vatPercent: Double,
         cashPaid: Double,
         bkashPaid: Double,
         nagadPaid: Double,
@@ -474,14 +495,17 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             )
         }
         viewModelScope.launch {
+            val resolvedName = customerName.trim().ifBlank { customer?.name ?: "Walk-in Customer" }
+            val resolvedId = if (customer != null && customer.name.equals(resolvedName, ignoreCase = true)) customer.id else null
             repo.completeSale(
                 actor = actor,
                 clientRequestId = pendingClientRequestId,
                 lines = lines,
-                customerId = customer?.id,
-                customerName = customer?.name ?: "Walk-in Customer",
+                customerId = resolvedId,
+                customerName = resolvedName,
+                customerPhone = customerPhone,
                 discountAmount = discountAmount,
-                vatPercent = vatPercent,
+                vatPercent = 0.0,
                 cashPaid = cashPaid,
                 bkashPaid = bkashPaid,
                 nagadPaid = nagadPaid,
@@ -490,6 +514,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             ).onSuccess { receipt ->
                 _activeReceipt.value = receipt
                 clearCart()
+                syncManager.schedulePush()
                 emitMsg("Invoice ${receipt.sale.invoiceNo} completed!")
                 onSuccess()
             }.onFailure { err ->
@@ -512,7 +537,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.processFullSaleReturn(actor, saleId, reason)
-                .onSuccess { emitMsg("Sales return processed & stock restored") }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Sales return processed & stock restored") }
                 .onFailure { emitMsg(it.message ?: "Return failed") }
         }
     }
@@ -522,7 +547,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.saveMedicine(actor, medicine)
-                .onSuccess { emitMsg("Medicine saved"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Medicine saved"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Save failed") }
         }
     }
@@ -531,7 +556,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.deleteMedicine(actor, medicine)
-                .onSuccess { emitMsg("Medicine deleted") }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Medicine deleted") }
                 .onFailure { emitMsg(it.message ?: "Delete failed") }
         }
     }
@@ -540,7 +565,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.addBatch(actor, batch, medicineName)
-                .onSuccess { emitMsg("Batch ${batch.batchNo} added"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Batch ${batch.batchNo} added"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Batch add failed") }
         }
     }
@@ -549,7 +574,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.adjustStock(actor, batchId, medicineName, deltaQty, reason, overrideNegative)
-                .onSuccess { emitMsg("Stock adjusted & logged"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Stock adjusted & logged"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Adjustment failed") }
         }
     }
@@ -567,7 +592,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.recordPurchase(actor, supplierId, poNo, paidAmount, method, lines, note)
-                .onSuccess { emitMsg("Purchase recorded & stock updated"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Purchase recorded & stock updated"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Purchase failed") }
         }
     }
@@ -576,7 +601,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.saveCustomer(actor, Customer(name = name, phone = phone, address = address, dueBalance = due))
-                .onSuccess { emitMsg("Customer saved"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Customer saved"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Failed") }
         }
     }
@@ -585,7 +610,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.collectCustomerDue(actor, customerId, amount, method, note)
-                .onSuccess { emitMsg("Payment collected"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Payment collected"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Failed") }
         }
     }
@@ -594,7 +619,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.saveSupplier(actor, Supplier(name = name, company = company, phone = phone, address = address, payableBalance = payable))
-                .onSuccess { emitMsg("Supplier saved"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Supplier saved"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Failed") }
         }
     }
@@ -603,7 +628,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.paySupplierDue(actor, supplierId, amount, method, note)
-                .onSuccess { emitMsg("Supplier paid"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Supplier paid"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Failed") }
         }
     }
@@ -612,7 +637,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.addExpense(actor, title, category, amount, method, notes)
-                .onSuccess { emitMsg("Expense saved"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Expense saved"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Failed") }
         }
     }
@@ -622,7 +647,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.createUser(actor, username, displayName, email, role, pin)
-                .onSuccess { emitMsg("Staff account created"); onDone() }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Staff account created"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Failed") }
         }
     }
@@ -631,7 +656,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.toggleUserActive(actor, target, active)
-                .onSuccess { emitMsg("Staff status updated") }
+                .onSuccess { syncManager.schedulePush(); emitMsg("Staff status updated") }
                 .onFailure { emitMsg(it.message ?: "Failed") }
         }
     }
@@ -652,7 +677,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.importBackupJson(actor, json)
-                .onSuccess { count -> emitMsg("Restored $count records"); onDone() }
+                .onSuccess { count -> syncManager.schedulePush(); emitMsg("Restored $count records"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Restore failed") }
         }
     }

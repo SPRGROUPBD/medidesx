@@ -23,7 +23,7 @@ public class PharmacySettings
     public string ReceiptFooter { get; set; } = "Get well soon! Thank you for visiting.";
     public double DefaultVatPercent { get; set; } = 0.0;
     public int ThermalWidthMm { get; set; } = 80;
-    public double OpeningCashBalance { get; set; } = 5000.0;
+    public double OpeningCashBalance { get; set; } = 0.0;
     public string Language { get; set; } = "EN"; // EN, BN
     public string ThemeMode { get; set; } = "LIGHT"; // LIGHT, DARK
 }
@@ -41,6 +41,7 @@ public class Medicine
     public string UnitLabel { get; set; } = "Strip (10)";
     public int MinStockAlert { get; set; } = 15;
     public double VatPercent { get; set; }
+    public string RackNo { get; set; } = "";
     public long CreatedAt { get; set; }
 
     public int PcsPerPack => PharmacyHelpers.ParsePcsPerPack(UnitLabel);
@@ -83,6 +84,7 @@ public class MedicineWithStock
     public string Strength => Medicine.Strength;
     public string Barcode => Medicine.Barcode;
     public string UnitLabel => Medicine.UnitLabel;
+    public string RackNo => Medicine.RackNo;
     public int PcsPerPack => Medicine.PcsPerPack;
 
     public int TotalAvailablePacks => Batches.Where(b => !b.IsExpired).Sum(b => b.AvailableQty);
