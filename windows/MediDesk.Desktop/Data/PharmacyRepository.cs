@@ -1713,20 +1713,7 @@ public void UpdateBatchPrices(long batchId, string medicineName, string batchNo,
             c.ExecuteNonQuery();
         }
 
-        Exec("DELETE FROM sale_items");
-        Exec("DELETE FROM sales");
-        Exec("DELETE FROM purchase_items");
-        Exec("DELETE FROM purchases");
-        Exec("DELETE FROM stock_ledger");
-        Exec("DELETE FROM payments");
-        Exec("DELETE FROM expenses");
-        Exec("DELETE FROM batches");
-        Exec("DELETE FROM medicines");
-        Exec("DELETE FROM customers");
-        Exec("DELETE FROM suppliers");
-        Exec("DELETE FROM audit_logs");
-
-        // Never wipe users if remote node is empty
+        // Non-destructive UPSERT: never wipe local tables on pull so offline & cross-device records merge safely
         if (snap.Users is { Count: > 0 })
         {
             var validUsers = snap.Users.Values
@@ -1736,7 +1723,6 @@ public void UpdateBatchPrices(long batchId, string medicineName, string batchNo,
                 .ToList();
             if (validUsers.Count > 0)
             {
-                Exec("DELETE FROM users");
                 foreach (var u in validUsers)
                     Exec(@"INSERT OR REPLACE INTO users (id, username, displayName, email, role, passwordHash, active, createdAt)
                            VALUES ($id,$u,$d,$e,$r,$p,$a,$t)",

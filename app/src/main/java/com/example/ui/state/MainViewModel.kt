@@ -347,7 +347,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     fun pushToCloudNow() {
         viewModelScope.launch {
-            syncManager.pushAllNow()
+            syncManager.pushAllNow(isManual = true)
                 .onSuccess { emitMsg("Cloud backup synced to Firebase") }
                 .onFailure { emitMsg(syncStatus.value.message.ifBlank { "Cloud push failed" }) }
         }

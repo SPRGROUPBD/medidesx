@@ -313,7 +313,19 @@ public class FirebaseSyncService : IDisposable
     private string _deviceId = "";
     private long _lastAppliedAt;
     private volatile bool _isApplyingRemote;
-    private volatile bool _permissionBlocked;
+    private long _permissionBlockedUntilMs;
+
+    private bool IsPermissionBackoffActive() => PharmacyHelpers.NowMs() < Interlocked.Read(ref _permissionBlockedUntilMs);
+    private void MarkPermissionDenied() => Interlocked.Exchange(ref _permissionBlockedUntilMs, PharmacyHelpers.NowMs() + 30_000L);
+    private void ClearPermissionBackoff() => Interlocked.Exchange(ref _permissionBlockedUntilMs, 0L);
+
+    private bool HasLocalData() =>
+        _repo.GetMedicinesWithStock().Count > 0 ||
+        _repo.GetSales().Count > 0 ||
+        _repo.GetPurchases().Count > 0 ||
+        _repo.GetCustomers().Count > 0 ||
+        _repo.GetSuppliers().Count > 0 ||
+        _repo.GetUsers().Count > 1;
 
     public SyncStateKind State { get; private set; } = SyncStateKind.Idle;
     public string StatusMessage { get; private set; } = "Ready";
@@ -397,7 +409,7 @@ public class FirebaseSyncService : IDisposable
 
     public void SchedulePush()
     {
-        if (_isApplyingRemote || _permissionBlocked) return;
+        if (_isApplyingRemote || IsPermissionBackoffActive()) return;
         lock (_pushLock)
         {
             _pushCts?.Cancel();
@@ -408,7 +420,7 @@ public class FirebaseSyncService : IDisposable
                 try
                 {
                     await Task.Delay(1200, ct);
-                    await PushAllNowAsync(ct);
+                    await PushAllNowAsync(ct, isManual: false);
                 }
                 catch (OperationCanceledException) { }
             }, ct);
@@ -426,11 +438,8 @@ public class FirebaseSyncService : IDisposable
             }
             else if (meta == null || meta.LastUpdatedAt == 0)
             {
-                var hasLocal = _repo.GetMedicinesWithStock().Count > 0 ||
-                               _repo.GetSales().Count > 0 ||
-                               _repo.GetUsers().Count > 1;
-                if (hasLocal)
-                    await PushAllNowAsync(ct);
+                if (HasLocalData())
+                    await PushAllNowAsync(ct, isManual: false);
                 else
                     SetStatus(SyncStateKind.Synced, "Connected to Firebase");
             }
@@ -445,14 +454,14 @@ public class FirebaseSyncService : IDisposable
         }
         catch (Exception ex)
         {
-            if (ex.Message.Contains("Permission", StringComparison.OrdinalIgnoreCase)) _permissionBlocked = true;
+            if (ex.Message.Contains("Permission", StringComparison.OrdinalIgnoreCase)) MarkPermissionDenied();
             SetStatus(SyncStateKind.Error, FriendlyError(ex.Message));
         }
     }
 
     private async Task CheckRemoteMetaAsync(CancellationToken ct)
     {
-        if (_permissionBlocked) return;
+        if (IsPermissionBackoffActive()) return;
         try
         {
             var meta = await FetchMetaAsync(ct);
@@ -466,7 +475,7 @@ public class FirebaseSyncService : IDisposable
         }
         catch (Exception ex)
         {
-            if (ex.Message.Contains("Permission", StringComparison.OrdinalIgnoreCase)) _permissionBlocked = true;
+            if (ex.Message.Contains("Permission", StringComparison.OrdinalIgnoreCase)) MarkPermissionDenied();
             SetStatus(SyncStateKind.Error, FriendlyError(ex.Message));
         }
     }
@@ -501,27 +510,68 @@ public class FirebaseSyncService : IDisposable
         return JsonSerializer.Deserialize<SyncMetaDto>(body, JsonOpts);
     }
 
-    public async Task<(bool ok, string message)> PushAllNowAsync(CancellationToken ct = default)
+    public async Task<(bool ok, string message)> PushAllNowAsync(CancellationToken ct = default, bool isManual = false)
     {
-        _permissionBlocked = false;
+        if (isManual) ClearPermissionBackoff();
+        else if (IsPermissionBackoffActive()) return (false, "Permission backoff active — retrying shortly");
+
+        // Guard against a fresh/empty install overwriting existing cloud data on automatic push
+        if (!isManual && !HasLocalData())
+        {
+            try
+            {
+                var meta = await FetchMetaAsync(ct);
+                if (meta != null && meta.LastUpdatedAt > 0)
+                    return await PullNowAsync(ct);
+            }
+            catch { /* proceed with normal error handling below */ }
+        }
+
         await _syncLock.WaitAsync(ct);
         try
         {
             SetStatus(SyncStateKind.Syncing, "Pushing to cloud...");
             var now = PharmacyHelpers.NowMs();
             var snapshot = _repo.BuildCloudSnapshot(_deviceId, now);
-            var json = JsonSerializer.Serialize(snapshot, JsonOpts);
+
+            var patch = new Dictionary<string, object?>
+            {
+                ["settings"] = snapshot.Settings,
+                ["syncMeta"] = snapshot.SyncMeta
+            };
+            void AddRecords<T>(string key, Dictionary<string, T>? map)
+            {
+                if (map == null || map.Count == 0) return;
+                foreach (var (id, val) in map)
+                    patch[$"{key}/{id}"] = val;
+            }
+            AddRecords("users", snapshot.Users);
+            AddRecords("medicines", snapshot.Medicines);
+            AddRecords("batches", snapshot.Batches);
+            AddRecords("customers", snapshot.Customers);
+            AddRecords("suppliers", snapshot.Suppliers);
+            AddRecords("sales", snapshot.Sales);
+            AddRecords("saleItems", snapshot.SaleItems);
+            AddRecords("purchases", snapshot.Purchases);
+            AddRecords("purchaseItems", snapshot.PurchaseItems);
+            AddRecords("expenses", snapshot.Expenses);
+            AddRecords("payments", snapshot.Payments);
+            AddRecords("stockLedger", snapshot.StockLedger);
+            AddRecords("auditLogs", snapshot.AuditLogs);
+
+            var json = JsonSerializer.Serialize(patch, JsonOpts);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            var resp = await Http.PutAsync($"{RtdbUrl}/{RootPath}.json", content, ct);
+            using var req = new HttpRequestMessage(HttpMethod.Patch, $"{RtdbUrl}/{RootPath}.json") { Content = content };
+            var resp = await Http.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode)
             {
                 var err = await ReadFirebaseErrorAsync(resp, ct);
-                if (err.Contains("Permission", StringComparison.OrdinalIgnoreCase)) _permissionBlocked = true;
+                if (err.Contains("Permission", StringComparison.OrdinalIgnoreCase)) MarkPermissionDenied();
                 SetStatus(SyncStateKind.Error, err);
                 return (false, err);
             }
             _lastAppliedAt = now;
-            _permissionBlocked = false;
+            ClearPermissionBackoff();
             SaveState();
             SetStatus(SyncStateKind.Synced, "Synced with Firebase");
             return (true, "Cloud backup synced to Firebase.");
@@ -552,7 +602,7 @@ public class FirebaseSyncService : IDisposable
 
     public async Task<(bool ok, string message)> PullNowAsync(CancellationToken ct = default)
     {
-        _permissionBlocked = false;
+        ClearPermissionBackoff();
         await _syncLock.WaitAsync(ct);
         try
         {
@@ -561,7 +611,7 @@ public class FirebaseSyncService : IDisposable
             if (!resp.IsSuccessStatusCode)
             {
                 var err = await ReadFirebaseErrorAsync(resp, ct);
-                if (err.Contains("Permission", StringComparison.OrdinalIgnoreCase)) _permissionBlocked = true;
+                if (err.Contains("Permission", StringComparison.OrdinalIgnoreCase)) MarkPermissionDenied();
                 SetStatus(SyncStateKind.Error, err);
                 return (false, err);
             }

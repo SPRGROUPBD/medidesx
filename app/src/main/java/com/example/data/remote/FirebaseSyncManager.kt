@@ -131,9 +131,25 @@ class FirebaseSyncManager(
     @Volatile
     private var isPushing: Boolean = false
     @Volatile
-    private var permissionBlocked: Boolean = false
+    private var permissionBlockedUntilMs: Long = 0L
     @Volatile
     private var started: Boolean = false
+
+    private fun isPermissionBackoffActive(): Boolean =
+        System.currentTimeMillis() < permissionBlockedUntilMs
+
+    private fun markPermissionDenied() {
+        permissionBlockedUntilMs = System.currentTimeMillis() + 30_000L
+    }
+
+    private suspend fun hasLocalData(): Boolean =
+        dao.getAllMedicinesOnce().isNotEmpty() ||
+            dao.getAllBatchesOnce().isNotEmpty() ||
+            dao.getAllSalesOnce().isNotEmpty() ||
+            dao.getAllPurchasesOnce().isNotEmpty() ||
+            dao.getAllCustomersOnce().isNotEmpty() ||
+            dao.getAllSuppliersOnce().isNotEmpty() ||
+            dao.getAllUsersOnce().size > 1
 
     fun startRealtimeSync() {
         if (started) return
@@ -187,7 +203,7 @@ class FirebaseSyncManager(
             override fun onCancelled(error: DatabaseError) {
                 Log.w(TAG, "syncMeta listener cancelled: ${error.message}")
                 metaListener = null
-                if (isPermissionDenied(error.message)) permissionBlocked = true
+                if (isPermissionDenied(error.message)) markPermissionDenied()
                 _status.value = _status.value.copy(
                     state = CloudSyncState.ERROR,
                     message = friendlyError(error.message)
@@ -198,17 +214,47 @@ class FirebaseSyncManager(
         ref.child("syncMeta").addValueEventListener(listener)
     }
 
-    fun schedulePush() {
-        if (isApplyingRemote || permissionBlocked) return
-        pushJob?.cancel()
-        pushJob = scope.launch {
-            delay(1200L)
-            pushAllNow()
+    fun refreshSyncNow() {
+        if (!started) {
+            startRealtimeSync()
+            return
+        }
+        if (isPushing || isApplyingRemote) return
+        scope.launch {
+            runCatching {
+                permissionBlockedUntilMs = 0L
+                if (deviceId.isBlank()) deviceId = prefs.getOrCreateDeviceId()
+                if (lastAppliedAt <= 0L) lastAppliedAt = prefs.lastSyncAtFlow().first()
+                getOrInitDatabaseRef()
+                if (!isNetworkAvailable()) {
+                    _status.value = _status.value.copy(
+                        state = CloudSyncState.OFFLINE,
+                        message = "Offline — changes saved locally"
+                    )
+                    return@launch
+                }
+                initialHandshake()
+                ensureMetaListener()
+            }.onFailure { e ->
+                Log.w(TAG, "Foreground sync refresh failed: ${e.message}")
+            }
         }
     }
 
-    suspend fun pushAllNow(): Result<Unit> = withContext(Dispatchers.IO) {
-        permissionBlocked = false
+    fun schedulePush() {
+        if (isApplyingRemote || isPermissionBackoffActive()) return
+        pushJob?.cancel()
+        pushJob = scope.launch {
+            delay(1200L)
+            pushAllNow(isManual = false)
+        }
+    }
+
+    suspend fun pushAllNow(isManual: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
+        if (isManual) permissionBlockedUntilMs = 0L
+        else if (isPermissionBackoffActive()) {
+            return@withContext Result.failure(IllegalStateException("Permission backoff active"))
+        }
         if (!isNetworkAvailable()) {
             _status.value = _status.value.copy(
                 state = CloudSyncState.OFFLINE,
@@ -226,6 +272,16 @@ class FirebaseSyncManager(
             return@withContext Result.failure(e)
         }
         if (deviceId.isBlank()) deviceId = prefs.getOrCreateDeviceId()
+
+        // Guard against a fresh/empty install overwriting existing cloud data on automatic push
+        if (!isManual && !hasLocalData()) {
+            val remoteAt = runCatching {
+                withTimeout(10_000L) { ref.child("syncMeta/lastUpdatedAt").get().awaitTask().getValueLong(0L) }
+            }.getOrDefault(0L)
+            if (remoteAt > 0L) {
+                return@withContext pullFromCloudInternal(expectedRemoteAt = remoteAt)
+            }
+        }
 
         syncMutex.withLock {
             runCatching {
@@ -513,31 +569,59 @@ class FirebaseSyncManager(
                 )
             )
 
+                val patch = hashMapOf<String, Any?>(
+                    "settings" to payload["settings"],
+                    "syncMeta" to payload["syncMeta"]
+                )
+                @Suppress("UNCHECKED_CAST")
+                fun addRecords(collectionKey: String) {
+                    val map = payload[collectionKey] as? Map<String, Any?> ?: return
+                    if (map.isEmpty()) return
+                    for ((idKey, record) in map) {
+                        patch["$collectionKey/$idKey"] = record
+                    }
+                }
+                listOf(
+                    "users", "medicines", "batches", "customers", "suppliers",
+                    "sales", "saleItems", "purchases", "purchaseItems",
+                    "purchaseReturns", "purchaseReturnItems", "purchaseAuditLogs",
+                    "expenses", "payments", "stockLedger", "auditLogs"
+                ).forEach(::addRecords)
+
                 isPushing = true
                 try {
                     withTimeout(20_000L) {
-                        ref.setValue(payload).awaitTask()
+                        ref.updateChildren(patch).awaitTask()
                     }
                     // Best-effort mirror to structured /pharmacy node for cross-platform integrations
                     runCatching {
-                        val pharmacyMirror = mapOf(
-                            "purchases" to payload["purchases"],
-                            "purchase_items" to payload["purchaseItems"],
-                            "medicine_batches" to payload["batches"],
-                            "purchase_returns" to payload["purchaseReturns"],
-                            "purchase_return_items" to payload["purchaseReturnItems"],
-                            "stock_ledger" to payload["stockLedger"],
-                            "purchase_audit_logs" to payload["purchaseAuditLogs"]
-                        )
-                        withTimeout(12_000L) {
-                            getDatabaseInstance().getReference("pharmacy").setValue(pharmacyMirror).awaitTask()
+                        val pharmacyPatch = hashMapOf<String, Any?>()
+                        @Suppress("UNCHECKED_CAST")
+                        fun addMirror(srcKey: String, dstKey: String) {
+                            val map = payload[srcKey] as? Map<String, Any?> ?: return
+                            if (map.isEmpty()) return
+                            for ((idKey, record) in map) {
+                                pharmacyPatch["$dstKey/$idKey"] = record
+                            }
+                        }
+                        addMirror("purchases", "purchases")
+                        addMirror("purchaseItems", "purchase_items")
+                        addMirror("batches", "medicine_batches")
+                        addMirror("purchaseReturns", "purchase_returns")
+                        addMirror("purchaseReturnItems", "purchase_return_items")
+                        addMirror("stockLedger", "stock_ledger")
+                        addMirror("purchaseAuditLogs", "purchase_audit_logs")
+                        if (pharmacyPatch.isNotEmpty()) {
+                            withTimeout(12_000L) {
+                                getDatabaseInstance().getReference("pharmacy").updateChildren(pharmacyPatch).awaitTask()
+                            }
                         }
                     }.onFailure { mirrorErr ->
                         Log.w(TAG, "Optional /pharmacy mirror skipped: ${mirrorErr.message}")
                     }
                     lastAppliedAt = now
                     prefs.setLastSyncAt(now)
-                    permissionBlocked = false
+                    permissionBlockedUntilMs = 0L
                     ensureMetaListener()
                     _status.value = _status.value.copy(
                         state = CloudSyncState.SYNCED,
@@ -550,7 +634,7 @@ class FirebaseSyncManager(
                 Unit
             }.onFailure { e ->
                 if (isPermissionDenied(e.message)) {
-                    permissionBlocked = true
+                    markPermissionDenied()
                     Log.w(TAG, "Push blocked: Firebase RTDB rules deny write to /$ROOT_PATH")
                 } else {
                     Log.w(TAG, "Push failed: ${e.message}")
@@ -564,7 +648,7 @@ class FirebaseSyncManager(
     }
 
     suspend fun pullNow(): Result<Unit> = withContext(Dispatchers.IO) {
-        permissionBlocked = false
+        permissionBlockedUntilMs = 0L
         pullFromCloudInternal(expectedRemoteAt = null)
     }
 
@@ -575,16 +659,13 @@ class FirebaseSyncManager(
             val metaSnap = withTimeout(15_000L) {
                 ref.child("syncMeta").get().awaitTask()
             }
-            permissionBlocked = false
+            permissionBlockedUntilMs = 0L
             val remoteAt = metaSnap.child("lastUpdatedAt").getValueLong(0L)
             if (remoteAt > lastAppliedAt) {
                 pullFromCloudInternal(expectedRemoteAt = remoteAt)
             } else if (remoteAt == 0L) {
-                val hasLocalData = dao.getAllMedicinesOnce().isNotEmpty() ||
-                    dao.getAllSalesOnce().isNotEmpty() ||
-                    dao.getAllUsersOnce().size > 1
-                if (hasLocalData) {
-                    pushAllNow()
+                if (hasLocalData()) {
+                    pushAllNow(isManual = false)
                 } else {
                     _status.value = _status.value.copy(
                         state = CloudSyncState.SYNCED,
@@ -600,7 +681,7 @@ class FirebaseSyncManager(
             }
         }.onFailure { e ->
             if (isPermissionDenied(e.message)) {
-                permissionBlocked = true
+                markPermissionDenied()
                 Log.w(TAG, "Initial handshake blocked: Firebase RTDB rules deny read on /$ROOT_PATH")
             } else {
                 Log.w(TAG, "Initial handshake failed: ${e.message}")
@@ -683,27 +764,8 @@ class FirebaseSyncManager(
                         .distinctBy { it.id }
 
                     db.withTransaction {
-                        dao.clearSaleItems()
-                        dao.clearSales()
-                        dao.clearPurchaseReturnItems()
-                        dao.clearPurchaseReturns()
-                        dao.clearPurchaseAuditLogs()
-                        dao.clearPurchaseItems()
-                        dao.clearPurchases()
-                        dao.clearStockLedger()
-                        dao.clearPayments()
-                        dao.clearExpenses()
-                        dao.clearBatches()
-                        dao.clearMedicines()
-                        dao.clearCustomers()
-                        dao.clearSuppliers()
-                        dao.clearAuditLogs()
-
-                        // Never wipe users if cloud node is empty (prevents locking out Super Admin)
-                        if (users.isNotEmpty()) {
-                            dao.clearUsers()
-                            dao.insertUsersReplace(users)
-                        }
+                        // Non-destructive UPSERT: never wipe local tables on pull so offline & cross-device records merge safely
+                        if (users.isNotEmpty()) dao.insertUsersReplace(users)
                         if (customers.isNotEmpty()) dao.insertCustomersReplace(customers)
                         if (suppliers.isNotEmpty()) dao.insertSuppliersReplace(suppliers)
                         if (medicines.isNotEmpty()) dao.insertMedicinesReplace(medicines)
@@ -739,7 +801,7 @@ class FirebaseSyncManager(
                         ?: snap.child("syncMeta/lastUpdatedAt").getValueLong(System.currentTimeMillis())
                     lastAppliedAt = remoteAt
                     prefs.setLastSyncAt(remoteAt)
-                    permissionBlocked = false
+                    permissionBlockedUntilMs = 0L
                     ensureMetaListener()
 
                     _status.value = _status.value.copy(
@@ -753,7 +815,7 @@ class FirebaseSyncManager(
                 Unit
             }.onFailure { e ->
                 if (isPermissionDenied(e.message)) {
-                    permissionBlocked = true
+                    markPermissionDenied()
                     Log.w(TAG, "Pull blocked: Firebase RTDB rules deny read on /$ROOT_PATH")
                 } else {
                     Log.w(TAG, "Pull failed: ${e.message}")

@@ -78,7 +78,7 @@ public partial class SettingsView : UserControl
         BtnPullCloud.IsEnabled = false;
         try
         {
-            var (ok, msg) = await App.SyncService.PushAllNowAsync();
+            var (ok, msg) = await App.SyncService.PushAllNowAsync(default, isManual: true);
             RefreshSyncUi();
             MessageBox.Show(msg, ok ? "Cloud Sync" : "Sync Failed", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
         }
