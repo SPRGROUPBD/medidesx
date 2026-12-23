@@ -225,27 +225,45 @@ public class PharmacyDatabase
             );";
         cmd.ExecuteNonQuery();
 
-        // Safe upgrade for existing local databases missing rackNo column
-        bool hasRackNo = false;
-        using (var pragma = conn.CreateCommand())
+        // Safe idempotent schema upgrades for existing local databases
+        void EnsureColumn(string table, string column, string definition)
         {
-            pragma.CommandText = "PRAGMA table_info(medicines)";
-            using var pr = pragma.ExecuteReader();
-            while (pr.Read())
+            var exists = false;
+            using (var pragma = conn.CreateCommand())
             {
-                if (string.Equals(pr.GetString(1), "rackNo", StringComparison.OrdinalIgnoreCase))
+                pragma.CommandText = $"PRAGMA table_info({table})";
+                using var pr = pragma.ExecuteReader();
+                while (pr.Read())
                 {
-                    hasRackNo = true;
-                    break;
+                    if (string.Equals(pr.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exists = true;
+                        break;
+                    }
                 }
             }
+            if (!exists)
+            {
+                using var alter = conn.CreateCommand();
+                alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition}";
+                alter.ExecuteNonQuery();
+            }
         }
-        if (!hasRackNo)
-        {
-            using var alter = conn.CreateCommand();
-            alter.CommandText = "ALTER TABLE medicines ADD COLUMN rackNo TEXT NOT NULL DEFAULT ''";
-            alter.ExecuteNonQuery();
-        }
+
+        EnsureColumn("medicines", "rackNo", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn("medicines", "boxPacking", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn("medicines", "unitsPerBox", "INTEGER NOT NULL DEFAULT 10");
+        EnsureColumn("medicines", "stripPacking", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn("medicines", "fixedSaleRate", "REAL NOT NULL DEFAULT 0");
+        EnsureColumn("medicines", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'");
+        EnsureColumn("batches", "mrp", "REAL NOT NULL DEFAULT 0");
+        EnsureColumn("sale_items", "saleUnit", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn("sale_items", "rateMode", "TEXT NOT NULL DEFAULT 'BATCH'");
+        EnsureColumn("purchases", "discountAmount", "REAL NOT NULL DEFAULT 0");
+        EnsureColumn("purchases", "status", "TEXT NOT NULL DEFAULT 'COMPLETED'");
+        EnsureColumn("purchase_items", "unitsPerBox", "INTEGER NOT NULL DEFAULT 1");
+        EnsureColumn("purchase_items", "mrp", "REAL NOT NULL DEFAULT 0");
+        EnsureColumn("purchase_items", "returnedQty", "INTEGER NOT NULL DEFAULT 0");
 
         // Ensure default settings row (clean opening cash = 0)
         using (var sc = conn.CreateCommand())

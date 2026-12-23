@@ -1,0 +1,48 @@
+{
+  "rules": {
+    "medidesk": {
+      ".read": true,
+      ".write": true,
+      "purchases": {
+        ".indexOn": ["invoiceNo", "purchaseDate", "supplierId", "status"]
+      },
+      "purchaseItems": {
+        ".indexOn": ["purchaseId", "medicineId", "batchNo"]
+      },
+      "purchaseReturns": {
+        ".indexOn": ["originalPurchaseId", "returnInvoiceNo", "returnDate"]
+      },
+      "batches": {
+        ".indexOn": ["medicineId", "batchNo", "expiryDate"]
+      },
+      "stockLedger": {
+        ".indexOn": ["medicineId", "batchId", "timestamp"]
+      }
+    },
+    "pharmacy": {
+      ".read": true,
+      ".write": true,
+      "purchases": {
+        ".indexOn": ["invoiceNo", "purchaseDate", "status"]
+      },
+      "purchase_items": {
+        ".indexOn": ["purchaseId", "medicineId", "batchNo"]
+      },
+      "medicine_batches": {
+        ".indexOn": ["medicineId", "batchNo", "expiryDate"]
+      },
+      "purchase_returns": {
+        ".indexOn": ["originalPurchaseId", "returnInvoiceNo", "returnDate"]
+      },
+      "purchase_return_items": {
+        ".indexOn": ["returnId", "medicineId", "batchId"]
+      },
+      "stock_ledger": {
+        ".indexOn": ["medicineId", "batchId", "timestamp"]
+      },
+      "purchase_audit_logs": {
+        ".indexOn": ["purchaseId", "createdAt"]
+      }
+    }
+  }
+}

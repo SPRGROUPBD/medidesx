@@ -126,10 +126,14 @@ public class PharmacyRepository
 
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT id, brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, createdAt FROM medicines ORDER BY brandName COLLATE NOCASE";
+            cmd.CommandText = "SELECT id, brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, boxPacking, unitsPerBox, stripPacking, fixedSaleRate, status, createdAt FROM medicines ORDER BY brandName COLLATE NOCASE";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
+                var unitLabel = r.GetString(8);
+                var upb = r.IsDBNull(13) ? 0 : r.GetInt32(13);
+                if (upb <= 0) upb = PharmacyHelpers.ParsePcsPerPack(unitLabel);
+                var status = r.IsDBNull(16) || string.IsNullOrWhiteSpace(r.GetString(16)) ? "ACTIVE" : r.GetString(16);
                 meds.Add(new Medicine
                 {
                     Id = r.GetInt64(0),
@@ -140,21 +144,28 @@ public class PharmacyRepository
                     DosageForm = r.GetString(5),
                     Strength = r.GetString(6),
                     Barcode = r.GetString(7),
-                    UnitLabel = r.GetString(8),
+                    UnitLabel = unitLabel,
                     MinStockAlert = r.GetInt32(9),
                     VatPercent = r.GetDouble(10),
                     RackNo = r.IsDBNull(11) ? "" : r.GetString(11),
-                    CreatedAt = r.GetInt64(12)
+                    BoxPacking = r.IsDBNull(12) ? "" : r.GetString(12),
+                    UnitsPerBox = Math.Max(1, upb),
+                    StripPacking = r.IsDBNull(14) ? "" : r.GetString(14),
+                    FixedSaleRate = r.IsDBNull(15) ? 0.0 : r.GetDouble(15),
+                    Status = status,
+                    CreatedAt = r.GetInt64(17)
                 });
             }
         }
 
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT id, medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, supplierId, createdAt FROM batches ORDER BY expiryDate";
+            cmd.CommandText = "SELECT id, medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, supplierId, mrp, createdAt FROM batches ORDER BY expiryDate";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
+                var sell = r.GetDouble(6);
+                var mrp = r.IsDBNull(12) ? 0.0 : r.GetDouble(12);
                 batches.Add(new MedicineBatch
                 {
                     Id = r.GetInt64(0),
@@ -163,13 +174,14 @@ public class PharmacyRepository
                     MfgDate = r.GetString(3),
                     ExpiryDate = r.GetString(4),
                     PurchasePrice = r.GetDouble(5),
-                    SellingPrice = r.GetDouble(6),
+                    SellingPrice = sell,
                     WholesalePrice = r.GetDouble(7),
                     AvailableQty = r.GetInt32(8),
                     LoosePieces = r.GetInt32(9),
                     InitialQty = r.GetInt32(10),
                     SupplierId = r.IsDBNull(11) ? null : r.GetInt64(11),
-                    CreatedAt = r.GetInt64(12)
+                    Mrp = mrp > 0 ? mrp : sell,
+                    CreatedAt = r.GetInt64(13)
                 });
             }
         }
@@ -194,8 +206,8 @@ public class PharmacyRepository
         using var cmd = conn.CreateCommand();
         if (med.Id == 0)
         {
-            cmd.CommandText = @"INSERT INTO medicines (brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, createdAt)
-                                VALUES ($b,$g,$m,$c,$df,$st,$bc,$ul,$ms,$vp,$rk,$t); SELECT last_insert_rowid();";
+            cmd.CommandText = @"INSERT INTO medicines (brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, boxPacking, unitsPerBox, stripPacking, fixedSaleRate, status, createdAt)
+                                VALUES ($b,$g,$m,$c,$df,$st,$bc,$ul,$ms,$vp,$rk,$bp,$upb,$sp,$fsr,$stat,$t); SELECT last_insert_rowid();";
             cmd.Parameters.AddWithValue("$b", med.BrandName.Trim());
             cmd.Parameters.AddWithValue("$g", med.GenericName.Trim());
             cmd.Parameters.AddWithValue("$m", med.Manufacturer.Trim());
@@ -207,6 +219,11 @@ public class PharmacyRepository
             cmd.Parameters.AddWithValue("$ms", med.MinStockAlert);
             cmd.Parameters.AddWithValue("$vp", med.VatPercent);
             cmd.Parameters.AddWithValue("$rk", med.RackNo.Trim());
+            cmd.Parameters.AddWithValue("$bp", med.BoxPacking.Trim());
+            cmd.Parameters.AddWithValue("$upb", Math.Max(1, med.UnitsPerBox));
+            cmd.Parameters.AddWithValue("$sp", med.StripPacking.Trim());
+            cmd.Parameters.AddWithValue("$fsr", Math.Max(0, med.FixedSaleRate));
+            cmd.Parameters.AddWithValue("$stat", string.IsNullOrWhiteSpace(med.Status) ? "ACTIVE" : med.Status.Trim().ToUpperInvariant());
             cmd.Parameters.AddWithValue("$t", PharmacyHelpers.NowMs());
             var id = Convert.ToInt64(cmd.ExecuteScalar());
             InsertAudit(actor, "ADD_MEDICINE", "MEDICINE", $"Added {med.BrandName} ({med.GenericName}) Rack: {med.RackNo}");
@@ -215,7 +232,8 @@ public class PharmacyRepository
         else
         {
             cmd.CommandText = @"UPDATE medicines SET brandName=$b, genericName=$g, manufacturer=$m, category=$c, dosageForm=$df, strength=$st,
-                                barcode=$bc, unitLabel=$ul, minStockAlert=$ms, vatPercent=$vp, rackNo=$rk WHERE id=$id";
+                                barcode=$bc, unitLabel=$ul, minStockAlert=$ms, vatPercent=$vp, rackNo=$rk,
+                                boxPacking=$bp, unitsPerBox=$upb, stripPacking=$sp, fixedSaleRate=$fsr, status=$stat WHERE id=$id";
             cmd.Parameters.AddWithValue("$b", med.BrandName.Trim());
             cmd.Parameters.AddWithValue("$g", med.GenericName.Trim());
             cmd.Parameters.AddWithValue("$m", med.Manufacturer.Trim());
@@ -227,6 +245,11 @@ public class PharmacyRepository
             cmd.Parameters.AddWithValue("$ms", med.MinStockAlert);
             cmd.Parameters.AddWithValue("$vp", med.VatPercent);
             cmd.Parameters.AddWithValue("$rk", med.RackNo.Trim());
+            cmd.Parameters.AddWithValue("$bp", med.BoxPacking.Trim());
+            cmd.Parameters.AddWithValue("$upb", Math.Max(1, med.UnitsPerBox));
+            cmd.Parameters.AddWithValue("$sp", med.StripPacking.Trim());
+            cmd.Parameters.AddWithValue("$fsr", Math.Max(0, med.FixedSaleRate));
+            cmd.Parameters.AddWithValue("$stat", string.IsNullOrWhiteSpace(med.Status) ? "ACTIVE" : med.Status.Trim().ToUpperInvariant());
             cmd.Parameters.AddWithValue("$id", med.Id);
             cmd.ExecuteNonQuery();
             InsertAudit(actor, "UPDATE_MEDICINE", "MEDICINE", $"Updated {med.BrandName}");
@@ -257,8 +280,8 @@ public class PharmacyRepository
             {
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
-                cmd.CommandText = @"INSERT INTO medicines (brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, createdAt)
-                                    VALUES ($b,$g,$m,$c,$df,$st,$bc,$ul,$ms,$vp,$rk,$t); SELECT last_insert_rowid();";
+                cmd.CommandText = @"INSERT INTO medicines (brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, boxPacking, unitsPerBox, stripPacking, fixedSaleRate, status, createdAt)
+                                    VALUES ($b,$g,$m,$c,$df,$st,$bc,$ul,$ms,$vp,$rk,$bp,$upb,$sp,$fsr,$stat,$t); SELECT last_insert_rowid();";
                 cmd.Parameters.AddWithValue("$b", med.BrandName.Trim());
                 cmd.Parameters.AddWithValue("$g", med.GenericName.Trim());
                 cmd.Parameters.AddWithValue("$m", med.Manufacturer.Trim());
@@ -270,6 +293,11 @@ public class PharmacyRepository
                 cmd.Parameters.AddWithValue("$ms", med.MinStockAlert);
                 cmd.Parameters.AddWithValue("$vp", med.VatPercent);
                 cmd.Parameters.AddWithValue("$rk", med.RackNo.Trim());
+                cmd.Parameters.AddWithValue("$bp", med.BoxPacking.Trim());
+                cmd.Parameters.AddWithValue("$upb", Math.Max(1, med.UnitsPerBox));
+                cmd.Parameters.AddWithValue("$sp", med.StripPacking.Trim());
+                cmd.Parameters.AddWithValue("$fsr", Math.Max(0, med.FixedSaleRate));
+                cmd.Parameters.AddWithValue("$stat", string.IsNullOrWhiteSpace(med.Status) ? "ACTIVE" : med.Status.Trim().ToUpperInvariant());
                 cmd.Parameters.AddWithValue("$t", now);
                 medId = Convert.ToInt64(cmd.ExecuteScalar());
 
@@ -288,8 +316,8 @@ public class PharmacyRepository
                     using (var bc = conn.CreateCommand())
                     {
                         bc.Transaction = tx;
-                        bc.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, createdAt)
-                                           VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$t); SELECT last_insert_rowid();";
+                        bc.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, mrp, createdAt)
+                                           VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$mrp,$t); SELECT last_insert_rowid();";
                         bc.Parameters.AddWithValue("$m", medId);
                         bc.Parameters.AddWithValue("$bn", bn);
                         bc.Parameters.AddWithValue("$mf", mfg);
@@ -299,6 +327,7 @@ public class PharmacyRepository
                         bc.Parameters.AddWithValue("$wp", whole);
                         bc.Parameters.AddWithValue("$q", qty);
                         bc.Parameters.AddWithValue("$iq", qty);
+                        bc.Parameters.AddWithValue("$mrp", sell);
                         bc.Parameters.AddWithValue("$t", now);
                         batchId = Convert.ToInt64(bc.ExecuteScalar());
                     }
@@ -316,7 +345,8 @@ public class PharmacyRepository
                 {
                     cmd.Transaction = tx;
                     cmd.CommandText = @"UPDATE medicines SET brandName=$b, genericName=$g, manufacturer=$m, category=$c, dosageForm=$df, strength=$st,
-                                        barcode=$bc, unitLabel=$ul, minStockAlert=$ms, vatPercent=$vp, rackNo=$rk WHERE id=$id";
+                                        barcode=$bc, unitLabel=$ul, minStockAlert=$ms, vatPercent=$vp, rackNo=$rk,
+                                        boxPacking=$bp, unitsPerBox=$upb, stripPacking=$sp, fixedSaleRate=$fsr, status=$stat WHERE id=$id";
                     cmd.Parameters.AddWithValue("$b", med.BrandName.Trim());
                     cmd.Parameters.AddWithValue("$g", med.GenericName.Trim());
                     cmd.Parameters.AddWithValue("$m", med.Manufacturer.Trim());
@@ -328,6 +358,11 @@ public class PharmacyRepository
                     cmd.Parameters.AddWithValue("$ms", med.MinStockAlert);
                     cmd.Parameters.AddWithValue("$vp", med.VatPercent);
                     cmd.Parameters.AddWithValue("$rk", med.RackNo.Trim());
+                    cmd.Parameters.AddWithValue("$bp", med.BoxPacking.Trim());
+                    cmd.Parameters.AddWithValue("$upb", Math.Max(1, med.UnitsPerBox));
+                    cmd.Parameters.AddWithValue("$sp", med.StripPacking.Trim());
+                    cmd.Parameters.AddWithValue("$fsr", Math.Max(0, med.FixedSaleRate));
+                    cmd.Parameters.AddWithValue("$stat", string.IsNullOrWhiteSpace(med.Status) ? "ACTIVE" : med.Status.Trim().ToUpperInvariant());
                     cmd.Parameters.AddWithValue("$id", medId);
                     cmd.ExecuteNonQuery();
                 }
@@ -360,79 +395,80 @@ public class PharmacyRepository
                             using (var bc = conn.CreateCommand())
                             {
                                 bc.Transaction = tx;
-                                bc.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, createdAt)
-                                                   VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$t); SELECT last_insert_rowid();";
-                                bc.Parameters.AddWithValue("$m", medId);
-                                bc.Parameters.AddWithValue("$bn", bn);
-                                bc.Parameters.AddWithValue("$mf", mfg);
-                                bc.Parameters.AddWithValue("$ex", exp);
-                                bc.Parameters.AddWithValue("$pp", buy);
-                                bc.Parameters.AddWithValue("$sp", sell);
-                                bc.Parameters.AddWithValue("$wp", whole);
-                                bc.Parameters.AddWithValue("$q", qty);
-                                bc.Parameters.AddWithValue("$iq", qty);
-                                bc.Parameters.AddWithValue("$t", now);
-                                batchId = Convert.ToInt64(bc.ExecuteScalar());
-                            }
-                            if (qty > 0)
-                            {
-                                InsertLedgerTx(conn, tx, medId, med.BrandName.Trim(), batchId, bn, "OPENING", qty, qty, "EDIT-MED", "Opening batch added during edit", actor.DisplayName);
-                            }
-                        }
+                        bc.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, mrp, createdAt)
+                                           VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$mrp,$t); SELECT last_insert_rowid();";
+                        bc.Parameters.AddWithValue("$m", medId);
+                        bc.Parameters.AddWithValue("$bn", bn);
+                        bc.Parameters.AddWithValue("$mf", mfg);
+                        bc.Parameters.AddWithValue("$ex", exp);
+                        bc.Parameters.AddWithValue("$pp", buy);
+                        bc.Parameters.AddWithValue("$sp", sell);
+                        bc.Parameters.AddWithValue("$wp", whole);
+                        bc.Parameters.AddWithValue("$q", qty);
+                        bc.Parameters.AddWithValue("$iq", qty);
+                        bc.Parameters.AddWithValue("$mrp", sell);
+                        bc.Parameters.AddWithValue("$t", now);
+                        batchId = Convert.ToInt64(bc.ExecuteScalar());
                     }
-                    else
+                    if (qty > 0)
                     {
-                        var targetRows = applyPriceToAllBatches
-                            ? existingIds
-                            : new List<(long id, double buy, double sell, double whole, string exp)>
-                            {
-                                existingIds.FirstOrDefault(b => !PharmacyHelpers.IsExpired(b.exp)).id != 0
-                                    ? existingIds.First(b => !PharmacyHelpers.IsExpired(b.exp))
-                                    : existingIds[0]
-                            };
-
-                        foreach (var row in targetRows)
-                        {
-                            var newBuy = purchasePrice.HasValue ? Math.Max(0, purchasePrice.Value) : row.buy;
-                            var newSell = sellingPrice.HasValue ? Math.Max(0, sellingPrice.Value) : row.sell;
-                            var newWhole = wholesalePrice.HasValue ? Math.Max(0, wholesalePrice.Value) : row.whole;
-                            using var ub = conn.CreateCommand();
-                            ub.Transaction = tx;
-                            ub.CommandText = "UPDATE batches SET purchasePrice=$pp, sellingPrice=$sp, wholesalePrice=$wp WHERE id=$id";
-                            ub.Parameters.AddWithValue("$pp", newBuy);
-                            ub.Parameters.AddWithValue("$sp", newSell);
-                            ub.Parameters.AddWithValue("$wp", newWhole);
-                            ub.Parameters.AddWithValue("$id", row.id);
-                            ub.ExecuteNonQuery();
-                        }
+                        InsertLedgerTx(conn, tx, medId, med.BrandName.Trim(), batchId, bn, "OPENING", qty, qty, "EDIT-MED", "Opening batch added during edit", actor.DisplayName);
                     }
                 }
-                auditMsg = $"Updated {med.BrandName} ({med.UnitLabel}) MRP Tk {sellingPrice ?? 0:0.00} Buy Tk {purchasePrice ?? 0:0.00}";
             }
+            else
+            {
+                var targetRows = applyPriceToAllBatches
+                    ? existingIds
+                    : new List<(long id, double buy, double sell, double whole, string exp)>
+                    {
+                        existingIds.FirstOrDefault(b => !PharmacyHelpers.IsExpired(b.exp)).id != 0
+                            ? existingIds.First(b => !PharmacyHelpers.IsExpired(b.exp))
+                            : existingIds[0]
+                    };
 
-            tx.Commit();
+                foreach (var row in targetRows)
+                {
+                    var newBuy = purchasePrice.HasValue ? Math.Max(0, purchasePrice.Value) : row.buy;
+                    var newSell = sellingPrice.HasValue ? Math.Max(0, sellingPrice.Value) : row.sell;
+                    var newWhole = wholesalePrice.HasValue ? Math.Max(0, wholesalePrice.Value) : row.whole;
+                    using var ub = conn.CreateCommand();
+                    ub.Transaction = tx;
+                    ub.CommandText = "UPDATE batches SET purchasePrice=$pp, sellingPrice=$sp, wholesalePrice=$wp, mrp=CASE WHEN mrp<=0 THEN $sp ELSE mrp END WHERE id=$id";
+                    ub.Parameters.AddWithValue("$pp", newBuy);
+                    ub.Parameters.AddWithValue("$sp", newSell);
+                    ub.Parameters.AddWithValue("$wp", newWhole);
+                    ub.Parameters.AddWithValue("$id", row.id);
+                    ub.ExecuteNonQuery();
+                }
+            }
         }
-
-        InsertAudit(actor, isNew ? "ADD_MEDICINE" : "UPDATE_MEDICINE", "MEDICINE", auditMsg);
-        return medId;
+        auditMsg = $"Updated {med.BrandName} ({med.UnitLabel}) MRP Tk {sellingPrice ?? 0:0.00} Buy Tk {purchasePrice ?? 0:0.00}";
     }
 
-    public void UpdateBatchPrices(long batchId, string medicineName, string batchNo, double purchasePrice,
-        double sellingPrice, double wholesalePrice, string expiryDate, UserAccount actor)
+    tx.Commit();
+}
+
+InsertAudit(actor, isNew ? "ADD_MEDICINE" : "UPDATE_MEDICINE", "MEDICINE", auditMsg);
+return medId;
+}
+
+public void UpdateBatchPrices(long batchId, string medicineName, string batchNo, double purchasePrice,
+    double sellingPrice, double wholesalePrice, string expiryDate, UserAccount actor)
+{
+    using (var conn = _db.OpenConnection())
+    using (var cmd = conn.CreateCommand())
     {
-        using (var conn = _db.OpenConnection())
-        using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = "UPDATE batches SET purchasePrice=$pp, sellingPrice=$sp, wholesalePrice=$wp, expiryDate=$ex WHERE id=$id";
-            cmd.Parameters.AddWithValue("$pp", Math.Max(0, purchasePrice));
-            cmd.Parameters.AddWithValue("$sp", Math.Max(0, sellingPrice));
-            cmd.Parameters.AddWithValue("$wp", Math.Max(0, wholesalePrice));
-            cmd.Parameters.AddWithValue("$ex", expiryDate.Trim());
-            cmd.Parameters.AddWithValue("$id", batchId);
-            cmd.ExecuteNonQuery();
-        }
-        InsertAudit(actor, "UPDATE_BATCH_PRICE", "BATCH", $"Updated rate for {medicineName} ({batchNo}): Buy Tk {purchasePrice:0.00}, MRP Tk {sellingPrice:0.00}");
+        cmd.CommandText = "UPDATE batches SET purchasePrice=$pp, sellingPrice=$sp, wholesalePrice=$wp, mrp=$sp, expiryDate=$ex WHERE id=$id";
+        cmd.Parameters.AddWithValue("$pp", Math.Max(0, purchasePrice));
+        cmd.Parameters.AddWithValue("$sp", Math.Max(0, sellingPrice));
+        cmd.Parameters.AddWithValue("$wp", Math.Max(0, wholesalePrice));
+        cmd.Parameters.AddWithValue("$ex", expiryDate.Trim());
+        cmd.Parameters.AddWithValue("$id", batchId);
+        cmd.ExecuteNonQuery();
     }
+    InsertAudit(actor, "UPDATE_BATCH_PRICE", "BATCH", $"Updated rate for {medicineName} ({batchNo}): Buy Tk {purchasePrice:0.00}, MRP Tk {sellingPrice:0.00}");
+}
 
     public void AddBatch(long medicineId, string medicineName, string batchNo, string mfgDate, string expiryDate,
         double buyPrice, double sellPrice, double wholesalePrice, int qty, UserAccount actor)
@@ -443,8 +479,8 @@ public class PharmacyRepository
         using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
-            cmd.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, createdAt)
-                                VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$t); SELECT last_insert_rowid();";
+            cmd.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, mrp, createdAt)
+                                VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$mrp,$t); SELECT last_insert_rowid();";
             cmd.Parameters.AddWithValue("$m", medicineId);
             cmd.Parameters.AddWithValue("$bn", batchNo.Trim());
             cmd.Parameters.AddWithValue("$mf", mfgDate.Trim());
@@ -454,6 +490,7 @@ public class PharmacyRepository
             cmd.Parameters.AddWithValue("$wp", wholesalePrice);
             cmd.Parameters.AddWithValue("$q", qty);
             cmd.Parameters.AddWithValue("$iq", qty);
+            cmd.Parameters.AddWithValue("$mrp", sellPrice);
             cmd.Parameters.AddWithValue("$t", PharmacyHelpers.NowMs());
             batchId = Convert.ToInt64(cmd.ExecuteScalar());
         }
@@ -544,12 +581,18 @@ public class PharmacyRepository
                 batchNo = r.GetString(5);
             }
 
+            if (!line.Medicine.IsActive)
+                throw new InvalidOperationException($"Medicine '{line.Medicine.BrandName}' is INACTIVE and blocked from sale.");
+
             if (PharmacyHelpers.IsExpired(expiryDate))
                 throw new InvalidOperationException($"Batch {batchNo} ({line.Medicine.BrandName}) is EXPIRED and blocked from sale.");
 
             var ppp = Math.Max(1, line.PcsPerPack);
+            var saleUnit = string.IsNullOrWhiteSpace(line.SaleUnit) ? (line.IsPieceMode ? "UNIT" : "BOX") : line.SaleUnit.ToUpperInvariant();
+            var rateMode = string.IsNullOrWhiteSpace(line.RateMode) ? "BATCH" : line.RateMode.ToUpperInvariant();
+            var mult = PharmacyHelpers.SaleUnitMultiplier(saleUnit, line.IsPieceMode, ppp, line.Medicine.StripPacking);
             var availTotalPcs = curPacks * ppp + curLoose;
-            var deductPcs = line.IsPieceMode ? line.Qty : line.Qty * ppp;
+            var deductPcs = line.Qty * mult;
 
             if (deductPcs > availTotalPcs && !(allowNegativeStock && RolePermissions.CanAllowNegativeStock(RolePermissions.Parse(actor.Role))))
                 throw new InvalidOperationException($"Insufficient stock for {line.Medicine.BrandName} ({batchNo}). Available: {PharmacyHelpers.FormatStockSummary(curPacks, curLoose, ppp)}");
@@ -558,14 +601,18 @@ public class PharmacyRepository
             var newPacks = PharmacyHelpers.FloorDiv(newTotalPcs, ppp);
             var newLoose = PharmacyHelpers.FloorMod(newTotalPcs, ppp);
 
-            var unitPrice = line.IsPieceMode ? sellingPrice / ppp : sellingPrice;
-            var unitCost = line.IsPieceMode ? purchasePrice / ppp : purchasePrice;
+            var basePerUnitSell = rateMode == "FIXED" && line.Medicine.FixedSaleRate > 0
+                ? line.Medicine.FixedSaleRate
+                : sellingPrice / ppp;
+            var unitPrice = line.CustomUnitPrice > 0 ? line.CustomUnitPrice : basePerUnitSell * mult;
+            var unitCost = (purchasePrice / ppp) * mult;
             var lineTotal = unitPrice * line.Qty;
             var lineProfit = (unitPrice - unitCost) * line.Qty;
+            var unitTag = saleUnit switch { "UNIT" => "unit", "STRIP" => "strip", "BOX" => "box", _ => line.IsPieceMode ? "pc" : "pack" };
 
             subtotal += lineTotal;
             totalCost += unitCost * line.Qty;
-            resolvedLines.Add((line, unitPrice, unitCost, lineTotal, lineProfit, newPacks, newLoose, line.IsPieceMode ? "pc" : "pack"));
+            resolvedLines.Add((line, unitPrice, unitCost, lineTotal, lineProfit, newPacks, newLoose, $"{unitTag} • {rateMode}"));
         }
 
         var safeDiscount = Math.Max(0, Math.Min(discountAmount, subtotal));
@@ -689,11 +736,13 @@ public class PharmacyRepository
                 ub.Parameters.AddWithValue("$id", line.Batch.Id);
                 ub.ExecuteNonQuery();
             }
+            var saleUnit = string.IsNullOrWhiteSpace(line.SaleUnit) ? (line.IsPieceMode ? "UNIT" : "BOX") : line.SaleUnit.ToUpperInvariant();
+            var rateMode = string.IsNullOrWhiteSpace(line.RateMode) ? "BATCH" : line.RateMode.ToUpperInvariant();
             using (var ic = conn.CreateCommand())
             {
                 ic.Transaction = tx;
-                ic.CommandText = @"INSERT INTO sale_items (saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote)
-                                   VALUES ($sid,$mid,$bid,$mn,$bn,$ex,$q,0,$up,$uc,$lt,$lp,$pm,$ppp,$dn)";
+                ic.CommandText = @"INSERT INTO sale_items (saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote, saleUnit, rateMode)
+                                   VALUES ($sid,$mid,$bid,$mn,$bn,$ex,$q,0,$up,$uc,$lt,$lp,$pm,$ppp,$dn,$su,$rm)";
                 ic.Parameters.AddWithValue("$sid", saleId);
                 ic.Parameters.AddWithValue("$mid", line.Medicine.Id);
                 ic.Parameters.AddWithValue("$bid", line.Batch.Id);
@@ -705,15 +754,17 @@ public class PharmacyRepository
                 ic.Parameters.AddWithValue("$uc", unitCost);
                 ic.Parameters.AddWithValue("$lt", lineTotal);
                 ic.Parameters.AddWithValue("$lp", lineProfit);
-                ic.Parameters.AddWithValue("$pm", line.IsPieceMode ? 1 : 0);
+                ic.Parameters.AddWithValue("$pm", saleUnit == "UNIT" ? 1 : 0);
                 ic.Parameters.AddWithValue("$ppp", Math.Max(1, line.PcsPerPack));
                 ic.Parameters.AddWithValue("$dn", line.DoseNote);
+                ic.Parameters.AddWithValue("$su", saleUnit);
+                ic.Parameters.AddWithValue("$rm", rateMode);
                 ic.ExecuteNonQuery();
             }
 
             var reason = string.IsNullOrWhiteSpace(line.DoseNote)
-                ? $"POS Sale {line.Qty} {unitTag}"
-                : $"POS Sale {line.Qty} {unitTag} ({line.DoseNote})";
+                ? $"POS Sale {line.Qty} ({unitTag})"
+                : $"POS Sale {line.Qty} ({unitTag}, {line.DoseNote})";
             InsertLedgerTx(conn, tx, line.Medicine.Id, line.Medicine.BrandName, line.Batch.Id, line.Batch.BatchNo,
                 "SALE", -line.Qty, newPacks, invoiceNo, reason, actor.DisplayName);
 
@@ -730,9 +781,11 @@ public class PharmacyRepository
                 UnitCost = unitCost,
                 LineTotal = lineTotal,
                 LineProfit = lineProfit,
-                IsPieceMode = line.IsPieceMode,
+                IsPieceMode = saleUnit == "UNIT",
                 PcsPerPack = Math.Max(1, line.PcsPerPack),
-                DoseNote = line.DoseNote
+                DoseNote = line.DoseNote,
+                SaleUnit = saleUnit,
+                RateMode = rateMode
             });
         }
 
@@ -815,7 +868,7 @@ public class PharmacyRepository
         var items = new List<SaleItem>();
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = @"SELECT id, saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote
+            cmd.CommandText = @"SELECT id, saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote, saleUnit, rateMode
                                 FROM sale_items WHERE saleId=$id";
             cmd.Parameters.AddWithValue("$id", saleId);
             using var r = cmd.ExecuteReader();
@@ -838,7 +891,9 @@ public class PharmacyRepository
                     LineProfit = r.GetDouble(12),
                     IsPieceMode = r.GetInt32(13) == 1,
                     PcsPerPack = r.GetInt32(14),
-                    DoseNote = r.GetString(15)
+                    DoseNote = r.GetString(15),
+                    SaleUnit = r.IsDBNull(16) ? "" : r.GetString(16),
+                    RateMode = r.IsDBNull(17) || string.IsNullOrWhiteSpace(r.GetString(17)) ? "BATCH" : r.GetString(17)
                 });
             }
         }
@@ -870,7 +925,16 @@ public class PharmacyRepository
             }
 
             var ppp = Math.Max(1, item.PcsPerPack);
-            var addPcs = item.IsPieceMode ? rem : rem * ppp;
+            string stripPacking = "";
+            using (var mc = conn.CreateCommand())
+            {
+                mc.Transaction = tx;
+                mc.CommandText = "SELECT stripPacking FROM medicines WHERE id=$id LIMIT 1";
+                mc.Parameters.AddWithValue("$id", item.MedicineId);
+                stripPacking = mc.ExecuteScalar()?.ToString() ?? "";
+            }
+            var mult = PharmacyHelpers.SaleUnitMultiplier(item.SaleUnit, item.IsPieceMode, ppp, stripPacking);
+            var addPcs = rem * mult;
             var newTotalPcs = curPacks * ppp + curLoose + addPcs;
             var newPacks = PharmacyHelpers.FloorDiv(newTotalPcs, ppp);
             var newLoose = PharmacyHelpers.FloorMod(newTotalPcs, ppp);
@@ -891,8 +955,9 @@ public class PharmacyRepository
                 ui.Parameters.AddWithValue("$id", item.Id);
                 ui.ExecuteNonQuery();
             }
+            var tag = string.IsNullOrWhiteSpace(item.SaleUnit) ? (item.IsPieceMode ? "pc" : "pack") : item.SaleUnit.ToLowerInvariant();
             InsertLedgerTx(conn, tx, item.MedicineId, item.MedicineName, item.BatchId, item.BatchNo, "RETURN",
-                rem, newPacks, sale.InvoiceNo, $"Sales return ({(item.IsPieceMode ? "pc" : "pack")})", actor.DisplayName);
+                rem, newPacks, sale.InvoiceNo, $"Sales return ({tag})", actor.DisplayName);
         }
 
         using (var us = conn.CreateCommand())
@@ -950,7 +1015,7 @@ public class PharmacyRepository
         var list = new List<Purchase>();
         using var conn = _db.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT id, invoiceNo, supplierId, supplierName, totalAmount, paidAmount, dueAmount, paymentMethod, note, createdBy, purchaseDate FROM purchases ORDER BY purchaseDate DESC";
+        cmd.CommandText = "SELECT id, invoiceNo, supplierId, supplierName, totalAmount, paidAmount, dueAmount, paymentMethod, note, discountAmount, status, createdBy, purchaseDate FROM purchases ORDER BY purchaseDate DESC";
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -965,19 +1030,26 @@ public class PharmacyRepository
                 DueAmount = r.GetDouble(6),
                 PaymentMethod = r.GetString(7),
                 Note = r.GetString(8),
-                CreatedBy = r.GetString(9),
-                PurchaseDate = r.GetInt64(10)
+                DiscountAmount = r.IsDBNull(9) ? 0.0 : r.GetDouble(9),
+                Status = r.IsDBNull(10) || string.IsNullOrWhiteSpace(r.GetString(10)) ? "COMPLETED" : r.GetString(10),
+                CreatedBy = r.GetString(11),
+                PurchaseDate = r.GetInt64(12)
             });
         }
         return list;
     }
 
     public void RecordPurchase(Supplier supplier, Medicine med, string batchNo, string mfgDate, string expiryDate,
-        int qty, double buyPrice, double sellPrice, double wholesalePrice, double paidAmount, string method, UserAccount actor)
+        int qty, int unitsPerBox, double buyPrice, double mrp, double sellPrice, double wholesalePrice,
+        double discountAmount, double paidAmount, string method, UserAccount actor)
     {
-        var total = buyPrice * qty;
+        var safeUpb = Math.Max(1, unitsPerBox);
+        var safeDiscount = Math.Max(0, discountAmount);
+        var gross = buyPrice * qty;
+        var total = Math.Max(0, Math.Round(gross - safeDiscount, 2));
         var paid = Math.Max(0, Math.Min(paidAmount, total));
         var due = Math.Round(total - paid, 2);
+        var effectiveMrp = mrp > 0 ? mrp : sellPrice;
         var now = PharmacyHelpers.NowMs();
 
         using var conn = _db.OpenConnection();
@@ -988,8 +1060,8 @@ public class PharmacyRepository
         using (var pc = conn.CreateCommand())
         {
             pc.Transaction = tx;
-            pc.CommandText = @"INSERT INTO purchases (invoiceNo, supplierId, supplierName, totalAmount, paidAmount, dueAmount, paymentMethod, note, createdBy, purchaseDate)
-                               VALUES ($inv,$sid,$sn,$tot,$pd,$due,$m,'',$by,$dt); SELECT last_insert_rowid();";
+            pc.CommandText = @"INSERT INTO purchases (invoiceNo, supplierId, supplierName, totalAmount, paidAmount, dueAmount, paymentMethod, note, discountAmount, status, createdBy, purchaseDate)
+                               VALUES ($inv,$sid,$sn,$tot,$pd,$due,$m,'',$disc,'COMPLETED',$by,$dt); SELECT last_insert_rowid();";
             pc.Parameters.AddWithValue("$inv", poNo);
             pc.Parameters.AddWithValue("$sid", supplier.Id);
             pc.Parameters.AddWithValue("$sn", supplier.Name);
@@ -997,6 +1069,7 @@ public class PharmacyRepository
             pc.Parameters.AddWithValue("$pd", paid);
             pc.Parameters.AddWithValue("$due", due);
             pc.Parameters.AddWithValue("$m", method);
+            pc.Parameters.AddWithValue("$disc", safeDiscount);
             pc.Parameters.AddWithValue("$by", actor.DisplayName);
             pc.Parameters.AddWithValue("$dt", now);
             poId = Convert.ToInt64(pc.ExecuteScalar());
@@ -1005,8 +1078,8 @@ public class PharmacyRepository
         using (var pi = conn.CreateCommand())
         {
             pi.Transaction = tx;
-            pi.CommandText = @"INSERT INTO purchase_items (purchaseId, medicineId, medicineName, batchNo, mfgDate, expiryDate, qty, purchasePrice, sellingPrice, wholesalePrice, lineTotal)
-                               VALUES ($pid,$mid,$mn,$bn,$mf,$ex,$q,$pp,$sp,$wp,$lt)";
+            pi.CommandText = @"INSERT INTO purchase_items (purchaseId, medicineId, medicineName, batchNo, mfgDate, expiryDate, qty, purchasePrice, sellingPrice, wholesalePrice, lineTotal, unitsPerBox, mrp, returnedQty)
+                               VALUES ($pid,$mid,$mn,$bn,$mf,$ex,$q,$pp,$sp,$wp,$lt,$upb,$mrp,0)";
             pi.Parameters.AddWithValue("$pid", poId);
             pi.Parameters.AddWithValue("$mid", med.Id);
             pi.Parameters.AddWithValue("$mn", med.BrandName);
@@ -1017,7 +1090,9 @@ public class PharmacyRepository
             pi.Parameters.AddWithValue("$pp", buyPrice);
             pi.Parameters.AddWithValue("$sp", sellPrice);
             pi.Parameters.AddWithValue("$wp", wholesalePrice);
-            pi.Parameters.AddWithValue("$lt", total);
+            pi.Parameters.AddWithValue("$lt", gross);
+            pi.Parameters.AddWithValue("$upb", safeUpb);
+            pi.Parameters.AddWithValue("$mrp", effectiveMrp);
             pi.ExecuteNonQuery();
         }
 
@@ -1025,8 +1100,8 @@ public class PharmacyRepository
         using (var bc = conn.CreateCommand())
         {
             bc.Transaction = tx;
-            bc.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, supplierId, createdAt)
-                               VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$sup,$t); SELECT last_insert_rowid();";
+            bc.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, supplierId, mrp, createdAt)
+                               VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$sup,$mrp,$t); SELECT last_insert_rowid();";
             bc.Parameters.AddWithValue("$m", med.Id);
             bc.Parameters.AddWithValue("$bn", batchNo.Trim());
             bc.Parameters.AddWithValue("$mf", mfgDate.Trim());
@@ -1037,6 +1112,7 @@ public class PharmacyRepository
             bc.Parameters.AddWithValue("$q", qty);
             bc.Parameters.AddWithValue("$iq", qty);
             bc.Parameters.AddWithValue("$sup", supplier.Id);
+            bc.Parameters.AddWithValue("$mrp", effectiveMrp);
             bc.Parameters.AddWithValue("$t", now);
             batchId = Convert.ToInt64(bc.ExecuteScalar());
         }
@@ -1052,10 +1128,101 @@ public class PharmacyRepository
         }
 
         if (paid > 0) InsertPaymentTx(conn, tx, "OUT", "PURCHASE", supplier.Id, supplier.Name, poNo, paid, method, "Purchase payment", actor.DisplayName, now);
-        InsertLedgerTx(conn, tx, med.Id, med.BrandName, batchId, batchNo, "PURCHASE", qty, qty, poNo, $"Purchase from {supplier.Name}", actor.DisplayName);
+        InsertLedgerTx(conn, tx, med.Id, med.BrandName, batchId, batchNo, "PURCHASE", qty, qty, poNo, $"Purchase from {supplier.Name} ({safeUpb}/box)", actor.DisplayName);
 
         tx.Commit();
-        InsertAudit(actor, "RECORD_PURCHASE", "PURCHASE", $"{poNo} • {med.BrandName} x{qty} • Total Tk {total:0.00}");
+        InsertAudit(actor, "RECORD_PURCHASE", "PURCHASE", $"{poNo} • {med.BrandName} x{qty} box ({safeUpb}/box) • Net Tk {total:0.00}");
+    }
+
+    public void ProcessPurchaseReturn(Purchase purchase, string reason, UserAccount actor)
+    {
+        if (purchase.Status.Equals("RETURNED", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Purchase invoice is already returned.");
+
+        using var conn = _db.OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        var items = new List<(long id, long medId, string medName, string batchNo, int qty, int returnedQty)>();
+        using (var ic = conn.CreateCommand())
+        {
+            ic.Transaction = tx;
+            ic.CommandText = "SELECT id, medicineId, medicineName, batchNo, qty, returnedQty FROM purchase_items WHERE purchaseId=$pid";
+            ic.Parameters.AddWithValue("$pid", purchase.Id);
+            using var r = ic.ExecuteReader();
+            while (r.Read())
+                items.Add((r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetInt32(4), r.IsDBNull(5) ? 0 : r.GetInt32(5)));
+        }
+
+        foreach (var item in items)
+        {
+            var rem = item.qty - item.returnedQty;
+            if (rem <= 0) continue;
+
+            long batchId = 0;
+            int availQty = 0;
+            using (var bc = conn.CreateCommand())
+            {
+                bc.Transaction = tx;
+                bc.CommandText = "SELECT id, availableQty FROM batches WHERE medicineId=$m AND batchNo=$bn LIMIT 1";
+                bc.Parameters.AddWithValue("$m", item.medId);
+                bc.Parameters.AddWithValue("$bn", item.batchNo);
+                using var r = bc.ExecuteReader();
+                if (r.Read()) { batchId = r.GetInt64(0); availQty = r.GetInt32(1); }
+            }
+
+            if (batchId > 0)
+            {
+                var newQty = Math.Max(0, availQty - rem);
+                using (var ub = conn.CreateCommand())
+                {
+                    ub.Transaction = tx;
+                    ub.CommandText = "UPDATE batches SET availableQty=$q WHERE id=$id";
+                    ub.Parameters.AddWithValue("$q", newQty);
+                    ub.Parameters.AddWithValue("$id", batchId);
+                    ub.ExecuteNonQuery();
+                }
+                var ledgerReason = string.IsNullOrWhiteSpace(reason) ? "Purchase return to supplier" : $"Purchase return: {reason}";
+                InsertLedgerTx(conn, tx, item.medId, item.medName, batchId, item.batchNo, "PURCHASE_RETURN",
+                    -rem, newQty, purchase.InvoiceNo, ledgerReason, actor.DisplayName);
+            }
+
+            using (var ui = conn.CreateCommand())
+            {
+                ui.Transaction = tx;
+                ui.CommandText = "UPDATE purchase_items SET returnedQty=qty WHERE id=$id";
+                ui.Parameters.AddWithValue("$id", item.id);
+                ui.ExecuteNonQuery();
+            }
+        }
+
+        using (var up = conn.CreateCommand())
+        {
+            up.Transaction = tx;
+            up.CommandText = "UPDATE purchases SET status='RETURNED' WHERE id=$id";
+            up.Parameters.AddWithValue("$id", purchase.Id);
+            up.ExecuteNonQuery();
+        }
+
+        using (var us = conn.CreateCommand())
+        {
+            us.Transaction = tx;
+            us.CommandText = "UPDATE suppliers SET payableBalance = MAX(0, payableBalance - $d), totalSupplied = MAX(0, totalSupplied - $t) WHERE id=$id";
+            us.Parameters.AddWithValue("$d", purchase.DueAmount);
+            us.Parameters.AddWithValue("$t", purchase.TotalAmount);
+            us.Parameters.AddWithValue("$id", purchase.SupplierId);
+            us.ExecuteNonQuery();
+        }
+
+        if (purchase.PaidAmount > 0)
+        {
+            InsertPaymentTx(conn, tx, "IN", "SUPPLIER", purchase.SupplierId, purchase.SupplierName,
+                purchase.InvoiceNo, purchase.PaidAmount, purchase.PaymentMethod,
+                string.IsNullOrWhiteSpace(reason) ? "Purchase return refund" : reason,
+                actor.DisplayName, PharmacyHelpers.NowMs());
+        }
+
+        tx.Commit();
+        InsertAudit(actor, "PURCHASE_RETURN", "PURCHASE", $"Returned purchase {purchase.InvoiceNo} • Refund Tk {purchase.PaidAmount:0.00}");
     }
 
     // ─── Customers & Suppliers ────────────────────────────────────
@@ -1303,7 +1470,7 @@ public class PharmacyRepository
     {
         var fromMs = new DateTimeOffset(fromLocal).ToUnixTimeMilliseconds();
         var sales = GetSales().Where(s => s.SaleDate >= fromMs && s.Status != "RETURNED").ToList();
-        var purchases = GetPurchases().Where(p => p.PurchaseDate >= fromMs).ToList();
+        var purchases = GetPurchases().Where(p => p.PurchaseDate >= fromMs && !p.Status.Equals("RETURNED", StringComparison.OrdinalIgnoreCase)).ToList();
         var expenses = GetExpenses().Where(e => e.ExpenseDate >= fromMs).ToList();
 
         var grossProfit = sales.Sum(s => s.GrossProfit);
@@ -1406,14 +1573,16 @@ public class PharmacyRepository
                 Id = m.Id, BrandName = m.BrandName, GenericName = m.GenericName, Manufacturer = m.Manufacturer,
                 Category = m.Category, DosageForm = m.DosageForm, Strength = m.Strength, Barcode = m.Barcode,
                 UnitLabel = m.UnitLabel, MinStockAlert = m.MinStockAlert, VatPercent = m.VatPercent,
-                RackNo = m.RackNo, CreatedAt = m.CreatedAt
+                RackNo = m.RackNo, BoxPacking = m.BoxPacking, UnitsPerBox = m.UnitsPerBox,
+                StripPacking = m.StripPacking, FixedSaleRate = m.FixedSaleRate, Status = m.Status,
+                CreatedAt = m.CreatedAt
             }),
             Batches = medsWithStock.SelectMany(m => m.Batches).ToDictionary(b => b.Id.ToString(), b => new BatchDto
             {
                 Id = b.Id, MedicineId = b.MedicineId, BatchNo = b.BatchNo, MfgDate = b.MfgDate,
                 ExpiryDate = b.ExpiryDate, PurchasePrice = b.PurchasePrice, SellingPrice = b.SellingPrice,
                 WholesalePrice = b.WholesalePrice, AvailableQty = b.AvailableQty, LoosePieces = b.LoosePieces,
-                InitialQty = b.InitialQty, SupplierId = b.SupplierId, CreatedAt = b.CreatedAt
+                InitialQty = b.InitialQty, SupplierId = b.SupplierId, Mrp = b.Mrp, CreatedAt = b.CreatedAt
             }),
             Customers = GetCustomers().ToDictionary(c => c.Id.ToString(), c => new CustomerDto
             {
@@ -1440,13 +1609,14 @@ public class PharmacyRepository
                 MedicineName = x.MedicineName, BatchNo = x.BatchNo, ExpiryDate = x.ExpiryDate,
                 Qty = x.Qty, ReturnedQty = x.ReturnedQty, UnitPrice = x.UnitPrice, UnitCost = x.UnitCost,
                 LineTotal = x.LineTotal, LineProfit = x.LineProfit, IsPieceMode = x.IsPieceMode,
-                PcsPerPack = x.PcsPerPack, DoseNote = x.DoseNote
+                PcsPerPack = x.PcsPerPack, DoseNote = x.DoseNote, SaleUnit = x.SaleUnit, RateMode = x.RateMode
             }),
             Purchases = GetPurchases().ToDictionary(x => x.Id.ToString(), x => new PurchaseDto
             {
                 Id = x.Id, InvoiceNo = x.InvoiceNo, SupplierId = x.SupplierId, SupplierName = x.SupplierName,
                 TotalAmount = x.TotalAmount, PaidAmount = x.PaidAmount, DueAmount = x.DueAmount,
-                PaymentMethod = x.PaymentMethod, Note = x.Note, CreatedBy = x.CreatedBy, PurchaseDate = x.PurchaseDate
+                PaymentMethod = x.PaymentMethod, Note = x.Note, DiscountAmount = x.DiscountAmount,
+                Status = x.Status, CreatedBy = x.CreatedBy, PurchaseDate = x.PurchaseDate
             }),
             PurchaseItems = GetAllPurchaseItems().ToDictionary(x => x.Id.ToString(), x => x),
             Expenses = GetExpenses().ToDictionary(x => x.Id.ToString(), x => new ExpenseDto
@@ -1487,7 +1657,7 @@ public class PharmacyRepository
         var list = new List<SaleItem>();
         using var conn = _db.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"SELECT id, saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote FROM sale_items";
+        cmd.CommandText = @"SELECT id, saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote, saleUnit, rateMode FROM sale_items";
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -1497,7 +1667,9 @@ public class PharmacyRepository
                 MedicineName = r.GetString(4), BatchNo = r.GetString(5), ExpiryDate = r.GetString(6),
                 Qty = r.GetInt32(7), ReturnedQty = r.GetInt32(8), UnitPrice = r.GetDouble(9),
                 UnitCost = r.GetDouble(10), LineTotal = r.GetDouble(11), LineProfit = r.GetDouble(12),
-                IsPieceMode = r.GetInt32(13) == 1, PcsPerPack = r.GetInt32(14), DoseNote = r.GetString(15)
+                IsPieceMode = r.GetInt32(13) == 1, PcsPerPack = r.GetInt32(14), DoseNote = r.GetString(15),
+                SaleUnit = r.IsDBNull(16) ? "" : r.GetString(16),
+                RateMode = r.IsDBNull(17) || string.IsNullOrWhiteSpace(r.GetString(17)) ? "BATCH" : r.GetString(17)
             });
         }
         return list;
@@ -1508,7 +1680,7 @@ public class PharmacyRepository
         var list = new List<PurchaseItemDto>();
         using var conn = _db.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"SELECT id, purchaseId, medicineId, medicineName, batchNo, mfgDate, expiryDate, qty, purchasePrice, sellingPrice, wholesalePrice, lineTotal FROM purchase_items";
+        cmd.CommandText = @"SELECT id, purchaseId, medicineId, medicineName, batchNo, mfgDate, expiryDate, qty, purchasePrice, sellingPrice, wholesalePrice, lineTotal, unitsPerBox, mrp, returnedQty FROM purchase_items";
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -1517,7 +1689,10 @@ public class PharmacyRepository
                 Id = r.GetInt64(0), PurchaseId = r.GetInt64(1), MedicineId = r.GetInt64(2),
                 MedicineName = r.GetString(3), BatchNo = r.GetString(4), MfgDate = r.GetString(5),
                 ExpiryDate = r.GetString(6), Qty = r.GetInt32(7), PurchasePrice = r.GetDouble(8),
-                SellingPrice = r.GetDouble(9), WholesalePrice = r.GetDouble(10), LineTotal = r.GetDouble(11)
+                SellingPrice = r.GetDouble(9), WholesalePrice = r.GetDouble(10), LineTotal = r.GetDouble(11),
+                UnitsPerBox = r.IsDBNull(12) ? 1 : Math.Max(1, r.GetInt32(12)),
+                Mrp = r.IsDBNull(13) ? 0.0 : r.GetDouble(13),
+                ReturnedQty = r.IsDBNull(14) ? 0 : r.GetInt32(14)
             });
         }
         return list;
@@ -1554,118 +1729,146 @@ public class PharmacyRepository
         // Never wipe users if remote node is empty
         if (snap.Users is { Count: > 0 })
         {
-            Exec("DELETE FROM users");
-            foreach (var u in snap.Users.Values)
+            var validUsers = snap.Users.Values
+                .Where(u => u.Id > 0 && !string.IsNullOrWhiteSpace(u.Username))
+                .GroupBy(u => u.Username.Trim().ToLowerInvariant())
+                .Select(g => g.First())
+                .ToList();
+            if (validUsers.Count > 0)
             {
-                if (u.Id <= 0 || string.IsNullOrWhiteSpace(u.Username)) continue;
-                Exec(@"INSERT OR REPLACE INTO users (id, username, displayName, email, role, passwordHash, active, createdAt)
-                       VALUES ($id,$u,$d,$e,$r,$p,$a,$t)",
-                    ("$id", u.Id), ("$u", u.Username), ("$d", u.DisplayName), ("$e", u.Email),
-                    ("$r", u.Role), ("$p", u.PasswordHash), ("$a", u.Active ? 1 : 0), ("$t", u.CreatedAt));
+                Exec("DELETE FROM users");
+                foreach (var u in validUsers)
+                    Exec(@"INSERT OR REPLACE INTO users (id, username, displayName, email, role, passwordHash, active, createdAt)
+                           VALUES ($id,$u,$d,$e,$r,$p,$a,$t)",
+                        ("$id", u.Id), ("$u", u.Username.Trim()), ("$d", u.DisplayName ?? u.Username), ("$e", u.Email ?? ""),
+                        ("$r", u.Role ?? "SALES_STAFF"), ("$p", u.PasswordHash ?? ""), ("$a", u.Active ? 1 : 0), ("$t", u.CreatedAt));
             }
         }
 
         if (snap.Customers != null)
-            foreach (var c in snap.Customers.Values)
+            foreach (var c in snap.Customers.Values.Where(x => x.Id > 0 && !string.IsNullOrWhiteSpace(x.Name)))
                 Exec(@"INSERT OR REPLACE INTO customers (id, name, phone, address, dueBalance, totalPurchased, notes, createdAt)
                        VALUES ($id,$n,$p,$a,$d,$tp,$nt,$t)",
-                    ("$id", c.Id), ("$n", c.Name), ("$p", c.Phone), ("$a", c.Address),
-                    ("$d", c.DueBalance), ("$tp", c.TotalPurchased), ("$nt", c.Notes), ("$t", c.CreatedAt));
+                    ("$id", c.Id), ("$n", c.Name), ("$p", c.Phone ?? ""), ("$a", c.Address ?? ""),
+                    ("$d", c.DueBalance), ("$tp", c.TotalPurchased), ("$nt", c.Notes ?? ""), ("$t", c.CreatedAt));
 
         if (snap.Suppliers != null)
-            foreach (var s in snap.Suppliers.Values)
+            foreach (var s in snap.Suppliers.Values.Where(x => x.Id > 0 && !string.IsNullOrWhiteSpace(x.Name)))
                 Exec(@"INSERT OR REPLACE INTO suppliers (id, name, company, phone, address, payableBalance, totalSupplied, createdAt)
                        VALUES ($id,$n,$c,$p,$a,$pb,$ts,$t)",
-                    ("$id", s.Id), ("$n", s.Name), ("$c", s.Company), ("$p", s.Phone),
-                    ("$a", s.Address), ("$pb", s.PayableBalance), ("$ts", s.TotalSupplied), ("$t", s.CreatedAt));
+                    ("$id", s.Id), ("$n", s.Name), ("$c", s.Company ?? ""), ("$p", s.Phone ?? ""),
+                    ("$a", s.Address ?? ""), ("$pb", s.PayableBalance), ("$ts", s.TotalSupplied), ("$t", s.CreatedAt));
 
         if (snap.Medicines != null)
-            foreach (var m in snap.Medicines.Values)
-                Exec(@"INSERT OR REPLACE INTO medicines (id, brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, createdAt)
-                       VALUES ($id,$b,$g,$mf,$c,$df,$st,$bc,$ul,$ms,$vp,$rk,$t)",
-                    ("$id", m.Id), ("$b", m.BrandName), ("$g", m.GenericName), ("$mf", m.Manufacturer),
-                    ("$c", m.Category), ("$df", m.DosageForm), ("$st", m.Strength), ("$bc", m.Barcode),
-                    ("$ul", m.UnitLabel), ("$ms", m.MinStockAlert), ("$vp", m.VatPercent), ("$rk", m.RackNo), ("$t", m.CreatedAt));
+            foreach (var m in snap.Medicines.Values.Where(x => x.Id > 0 && !string.IsNullOrWhiteSpace(x.BrandName)))
+                Exec(@"INSERT OR REPLACE INTO medicines (id, brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, boxPacking, unitsPerBox, stripPacking, fixedSaleRate, status, createdAt)
+                       VALUES ($id,$b,$g,$mf,$c,$df,$st,$bc,$ul,$ms,$vp,$rk,$bp,$upb,$sp,$fsr,$stat,$t)",
+                    ("$id", m.Id), ("$b", m.BrandName), ("$g", m.GenericName ?? ""), ("$mf", m.Manufacturer ?? ""),
+                    ("$c", m.Category ?? ""), ("$df", m.DosageForm ?? "Tablet"), ("$st", m.Strength ?? ""), ("$bc", m.Barcode ?? ""),
+                    ("$ul", m.UnitLabel ?? "Strip (10)"), ("$ms", m.MinStockAlert), ("$vp", m.VatPercent), ("$rk", m.RackNo ?? ""),
+                    ("$bp", m.BoxPacking ?? ""), ("$upb", m.UnitsPerBox > 0 ? m.UnitsPerBox : PharmacyHelpers.ParsePcsPerPack(m.UnitLabel ?? "Strip (10)")),
+                    ("$sp", m.StripPacking ?? ""), ("$fsr", m.FixedSaleRate),
+                    ("$stat", string.IsNullOrWhiteSpace(m.Status) ? "ACTIVE" : m.Status), ("$t", m.CreatedAt));
 
         if (snap.Batches != null)
-            foreach (var b in snap.Batches.Values)
-                Exec(@"INSERT OR REPLACE INTO batches (id, medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, supplierId, createdAt)
-                       VALUES ($id,$m,$bn,$mf,$ex,$pp,$sp,$wp,$aq,$lp,$iq,$sid,$t)",
-                    ("$id", b.Id), ("$m", b.MedicineId), ("$bn", b.BatchNo), ("$mf", b.MfgDate),
-                    ("$ex", b.ExpiryDate), ("$pp", b.PurchasePrice), ("$sp", b.SellingPrice), ("$wp", b.WholesalePrice),
-                    ("$aq", b.AvailableQty), ("$lp", b.LoosePieces), ("$iq", b.InitialQty), ("$sid", b.SupplierId), ("$t", b.CreatedAt));
+            foreach (var b in snap.Batches.Values.Where(x => x.Id > 0))
+                Exec(@"INSERT OR REPLACE INTO batches (id, medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, supplierId, mrp, createdAt)
+                       VALUES ($id,$m,$bn,$mf,$ex,$pp,$sp,$wp,$aq,$lp,$iq,$sid,$mrp,$t)",
+                    ("$id", b.Id), ("$m", b.MedicineId), ("$bn", b.BatchNo ?? ""), ("$mf", b.MfgDate ?? ""),
+                    ("$ex", b.ExpiryDate ?? ""), ("$pp", b.PurchasePrice), ("$sp", b.SellingPrice), ("$wp", b.WholesalePrice),
+                    ("$aq", b.AvailableQty), ("$lp", b.LoosePieces), ("$iq", b.InitialQty), ("$sid", b.SupplierId),
+                    ("$mrp", b.Mrp > 0 ? b.Mrp : b.SellingPrice), ("$t", b.CreatedAt));
 
         if (snap.Sales != null)
-            foreach (var x in snap.Sales.Values)
+        {
+            var uniqueSales = snap.Sales.Values
+                .Where(x => x.Id > 0 && !string.IsNullOrWhiteSpace(x.InvoiceNo))
+                .GroupBy(x => x.InvoiceNo.Trim())
+                .Select(g => g.First())
+                .GroupBy(x => string.IsNullOrWhiteSpace(x.ClientRequestId) ? x.InvoiceNo.Trim() : x.ClientRequestId.Trim())
+                .Select(g => g.First());
+            foreach (var x in uniqueSales)
                 Exec(@"INSERT OR REPLACE INTO sales (id, invoiceNo, clientRequestId, customerId, customerName, subtotal, discountAmount, vatAmount, netTotal, cashPaid, bkashPaid, nagadPaid, dueAmount, changeAmount, totalCost, grossProfit, status, createdBy, note, saleDate)
                        VALUES ($id,$inv,$req,$cid,$cn,$sub,$dis,$vat,$net,$cash,$bk,$ng,$due,$chg,$cost,$prof,$st,$by,$nt,$dt)",
-                    ("$id", x.Id), ("$inv", x.InvoiceNo), ("$req", x.ClientRequestId), ("$cid", x.CustomerId),
-                    ("$cn", x.CustomerName), ("$sub", x.Subtotal), ("$dis", x.DiscountAmount), ("$vat", x.VatAmount),
-                    ("$net", x.NetTotal), ("$cash", x.CashPaid), ("$bk", x.BkashPaid), ("$ng", x.NagadPaid),
+                    ("$id", x.Id), ("$inv", x.InvoiceNo.Trim()),
+                    ("$req", string.IsNullOrWhiteSpace(x.ClientRequestId) ? x.InvoiceNo.Trim() : x.ClientRequestId.Trim()),
+                    ("$cid", x.CustomerId), ("$cn", x.CustomerName ?? "Walk-in Customer"), ("$sub", x.Subtotal),
+                    ("$dis", x.DiscountAmount), ("$vat", x.VatAmount), ("$net", x.NetTotal),
+                    ("$cash", x.CashPaid), ("$bk", x.BkashPaid), ("$ng", x.NagadPaid),
                     ("$due", x.DueAmount), ("$chg", x.ChangeAmount), ("$cost", x.TotalCost), ("$prof", x.GrossProfit),
-                    ("$st", x.Status), ("$by", x.CreatedBy), ("$nt", x.Note), ("$dt", x.SaleDate));
+                    ("$st", string.IsNullOrWhiteSpace(x.Status) ? "COMPLETED" : x.Status), ("$by", x.CreatedBy ?? ""), ("$nt", x.Note ?? ""), ("$dt", x.SaleDate));
+        }
 
         if (snap.SaleItems != null)
-            foreach (var x in snap.SaleItems.Values)
-                Exec(@"INSERT OR REPLACE INTO sale_items (id, saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote)
-                       VALUES ($id,$sid,$mid,$bid,$mn,$bn,$ex,$q,$rq,$up,$uc,$lt,$lp,$pm,$ppp,$dn)",
+            foreach (var x in snap.SaleItems.Values.Where(x => x.Id > 0))
+                Exec(@"INSERT OR REPLACE INTO sale_items (id, saleId, medicineId, batchId, medicineName, batchNo, expiryDate, qty, returnedQty, unitPrice, unitCost, lineTotal, lineProfit, isPieceMode, pcsPerPack, doseNote, saleUnit, rateMode)
+                       VALUES ($id,$sid,$mid,$bid,$mn,$bn,$ex,$q,$rq,$up,$uc,$lt,$lp,$pm,$ppp,$dn,$su,$rm)",
                     ("$id", x.Id), ("$sid", x.SaleId), ("$mid", x.MedicineId), ("$bid", x.BatchId),
-                    ("$mn", x.MedicineName), ("$bn", x.BatchNo), ("$ex", x.ExpiryDate), ("$q", x.Qty),
+                    ("$mn", x.MedicineName ?? ""), ("$bn", x.BatchNo ?? ""), ("$ex", x.ExpiryDate ?? ""), ("$q", x.Qty),
                     ("$rq", x.ReturnedQty), ("$up", x.UnitPrice), ("$uc", x.UnitCost), ("$lt", x.LineTotal),
-                    ("$lp", x.LineProfit), ("$pm", x.IsPieceMode ? 1 : 0), ("$ppp", Math.Max(1, x.PcsPerPack)), ("$dn", x.DoseNote));
+                    ("$lp", x.LineProfit), ("$pm", x.IsPieceMode ? 1 : 0), ("$ppp", Math.Max(1, x.PcsPerPack)),
+                    ("$dn", x.DoseNote ?? ""), ("$su", x.SaleUnit ?? ""), ("$rm", string.IsNullOrWhiteSpace(x.RateMode) ? "BATCH" : x.RateMode));
 
         if (snap.Purchases != null)
-            foreach (var x in snap.Purchases.Values)
-                Exec(@"INSERT OR REPLACE INTO purchases (id, invoiceNo, supplierId, supplierName, totalAmount, paidAmount, dueAmount, paymentMethod, note, createdBy, purchaseDate)
-                       VALUES ($id,$inv,$sid,$sn,$tot,$pd,$due,$pm,$nt,$by,$dt)",
-                    ("$id", x.Id), ("$inv", x.InvoiceNo), ("$sid", x.SupplierId), ("$sn", x.SupplierName),
+        {
+            var uniquePurchases = snap.Purchases.Values
+                .Where(x => x.Id > 0 && !string.IsNullOrWhiteSpace(x.InvoiceNo))
+                .GroupBy(x => x.InvoiceNo.Trim())
+                .Select(g => g.First());
+            foreach (var x in uniquePurchases)
+                Exec(@"INSERT OR REPLACE INTO purchases (id, invoiceNo, supplierId, supplierName, totalAmount, paidAmount, dueAmount, paymentMethod, note, discountAmount, status, createdBy, purchaseDate)
+                       VALUES ($id,$inv,$sid,$sn,$tot,$pd,$due,$pm,$nt,$disc,$stat,$by,$dt)",
+                    ("$id", x.Id), ("$inv", x.InvoiceNo.Trim()), ("$sid", x.SupplierId), ("$sn", x.SupplierName ?? ""),
                     ("$tot", x.TotalAmount), ("$pd", x.PaidAmount), ("$due", x.DueAmount),
-                    ("$pm", x.PaymentMethod), ("$nt", x.Note), ("$by", x.CreatedBy), ("$dt", x.PurchaseDate));
+                    ("$pm", x.PaymentMethod ?? "CASH"), ("$nt", x.Note ?? ""), ("$disc", x.DiscountAmount),
+                    ("$stat", string.IsNullOrWhiteSpace(x.Status) ? "COMPLETED" : x.Status), ("$by", x.CreatedBy ?? ""), ("$dt", x.PurchaseDate));
+        }
 
         if (snap.PurchaseItems != null)
-            foreach (var x in snap.PurchaseItems.Values)
-                Exec(@"INSERT OR REPLACE INTO purchase_items (id, purchaseId, medicineId, medicineName, batchNo, mfgDate, expiryDate, qty, purchasePrice, sellingPrice, wholesalePrice, lineTotal)
-                       VALUES ($id,$pid,$mid,$mn,$bn,$mf,$ex,$q,$pp,$sp,$wp,$lt)",
-                    ("$id", x.Id), ("$pid", x.PurchaseId), ("$mid", x.MedicineId), ("$mn", x.MedicineName),
-                    ("$bn", x.BatchNo), ("$mf", x.MfgDate), ("$ex", x.ExpiryDate), ("$q", x.Qty),
-                    ("$pp", x.PurchasePrice), ("$sp", x.SellingPrice), ("$wp", x.WholesalePrice), ("$lt", x.LineTotal));
+            foreach (var x in snap.PurchaseItems.Values.Where(x => x.Id > 0))
+                Exec(@"INSERT OR REPLACE INTO purchase_items (id, purchaseId, medicineId, medicineName, batchNo, mfgDate, expiryDate, qty, purchasePrice, sellingPrice, wholesalePrice, lineTotal, unitsPerBox, mrp, returnedQty)
+                       VALUES ($id,$pid,$mid,$mn,$bn,$mf,$ex,$q,$pp,$sp,$wp,$lt,$upb,$mrp,$rq)",
+                    ("$id", x.Id), ("$pid", x.PurchaseId), ("$mid", x.MedicineId), ("$mn", x.MedicineName ?? ""),
+                    ("$bn", x.BatchNo ?? ""), ("$mf", x.MfgDate ?? ""), ("$ex", x.ExpiryDate ?? ""), ("$q", x.Qty),
+                    ("$pp", x.PurchasePrice), ("$sp", x.SellingPrice), ("$wp", x.WholesalePrice), ("$lt", x.LineTotal),
+                    ("$upb", Math.Max(1, x.UnitsPerBox)), ("$mrp", x.Mrp > 0 ? x.Mrp : x.SellingPrice), ("$rq", x.ReturnedQty));
 
         if (snap.Expenses != null)
-            foreach (var x in snap.Expenses.Values)
+            foreach (var x in snap.Expenses.Values.Where(x => x.Id > 0))
                 Exec(@"INSERT OR REPLACE INTO expenses (id, title, category, amount, paymentMethod, notes, createdBy, expenseDate)
                        VALUES ($id,$ti,$c,$a,$pm,$nt,$by,$dt)",
-                    ("$id", x.Id), ("$ti", x.Title), ("$c", x.Category), ("$a", x.Amount),
-                    ("$pm", x.PaymentMethod), ("$nt", x.Notes), ("$by", x.CreatedBy), ("$dt", x.ExpenseDate));
+                    ("$id", x.Id), ("$ti", x.Title ?? ""), ("$c", x.Category ?? "General"), ("$a", x.Amount),
+                    ("$pm", x.PaymentMethod ?? "CASH"), ("$nt", x.Notes ?? ""), ("$by", x.CreatedBy ?? ""), ("$dt", x.ExpenseDate));
 
         if (snap.Payments != null)
-            foreach (var x in snap.Payments.Values)
+            foreach (var x in snap.Payments.Values.Where(x => x.Id > 0))
                 Exec(@"INSERT OR REPLACE INTO payments (id, direction, partyType, partyId, partyName, refNo, amount, method, note, createdBy, paymentDate)
                        VALUES ($id,$d,$pt,$pid,$pn,$rn,$a,$m,$nt,$by,$dt)",
-                    ("$id", x.Id), ("$d", x.Direction), ("$pt", x.PartyType), ("$pid", x.PartyId),
-                    ("$pn", x.PartyName), ("$rn", x.RefNo), ("$a", x.Amount), ("$m", x.Method),
-                    ("$nt", x.Note), ("$by", x.CreatedBy), ("$dt", x.PaymentDate));
+                    ("$id", x.Id), ("$d", x.Direction ?? "IN"), ("$pt", x.PartyType ?? "SALE"), ("$pid", x.PartyId),
+                    ("$pn", x.PartyName ?? ""), ("$rn", x.RefNo ?? ""), ("$a", x.Amount), ("$m", x.Method ?? "CASH"),
+                    ("$nt", x.Note ?? ""), ("$by", x.CreatedBy ?? ""), ("$dt", x.PaymentDate));
 
         if (snap.StockLedger != null)
-            foreach (var x in snap.StockLedger.Values)
+            foreach (var x in snap.StockLedger.Values.Where(x => x.Id > 0))
                 Exec(@"INSERT OR REPLACE INTO stock_ledger (id, medicineId, medicineName, batchId, batchNo, changeType, qtyChange, balanceAfter, refNo, reason, createdBy, timestamp)
                        VALUES ($id,$mid,$mn,$bid,$bn,$ct,$qc,$ba,$rn,$rs,$by,$t)",
-                    ("$id", x.Id), ("$mid", x.MedicineId), ("$mn", x.MedicineName), ("$bid", x.BatchId),
-                    ("$bn", x.BatchNo), ("$ct", x.ChangeType), ("$qc", x.QtyChange), ("$ba", x.BalanceAfter),
-                    ("$rn", x.RefNo), ("$rs", x.Reason), ("$by", x.CreatedBy), ("$t", x.Timestamp));
+                    ("$id", x.Id), ("$mid", x.MedicineId), ("$mn", x.MedicineName ?? ""), ("$bid", x.BatchId),
+                    ("$bn", x.BatchNo ?? ""), ("$ct", x.ChangeType ?? ""), ("$qc", x.QtyChange), ("$ba", x.BalanceAfter),
+                    ("$rn", x.RefNo ?? ""), ("$rs", x.Reason ?? ""), ("$by", x.CreatedBy ?? ""), ("$t", x.Timestamp));
 
         if (snap.AuditLogs != null)
-            foreach (var x in snap.AuditLogs.Values)
+            foreach (var x in snap.AuditLogs.Values.Where(x => x.Id > 0))
                 Exec(@"INSERT OR REPLACE INTO audit_logs (id, actorName, actorRole, action, entityType, details, timestamp)
                        VALUES ($id,$an,$ar,$ac,$et,$d,$t)",
-                    ("$id", x.Id), ("$an", x.ActorName), ("$ar", x.ActorRole), ("$ac", x.Action),
-                    ("$et", x.EntityType), ("$d", x.Details), ("$t", x.Timestamp));
+                    ("$id", x.Id), ("$an", x.ActorName ?? ""), ("$ar", x.ActorRole ?? ""), ("$ac", x.Action ?? ""),
+                    ("$et", x.EntityType ?? ""), ("$d", x.Details ?? ""), ("$t", x.Timestamp));
 
         if (snap.Settings != null)
             Exec(@"UPDATE settings SET pharmacyName=$n, pharmacyAddress=$a, pharmacyPhone=$p, licenseNo=$l, receiptFooter=$f,
                    defaultVatPercent=$v, thermalWidthMm=$w, openingCashBalance=$o WHERE id=1",
-                ("$n", snap.Settings.PharmacyName), ("$a", snap.Settings.PharmacyAddress),
-                ("$p", snap.Settings.PharmacyPhone), ("$l", snap.Settings.LicenseNo),
-                ("$f", snap.Settings.ReceiptFooter), ("$v", snap.Settings.DefaultVatPercent),
+                ("$n", snap.Settings.PharmacyName ?? "MediDesk Pharmacy"), ("$a", snap.Settings.PharmacyAddress ?? ""),
+                ("$p", snap.Settings.PharmacyPhone ?? ""), ("$l", snap.Settings.LicenseNo ?? ""),
+                ("$f", snap.Settings.ReceiptFooter ?? "Thank you for visiting."), ("$v", snap.Settings.DefaultVatPercent),
                 ("$w", snap.Settings.ThermalWidthMm == 58 ? 58 : 80), ("$o", snap.Settings.OpeningCashBalance));
 
         tx.Commit();

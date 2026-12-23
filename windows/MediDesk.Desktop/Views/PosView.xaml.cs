@@ -10,6 +10,7 @@ public partial class PosView : UserControl
 {
     private List<MedicineWithStock> _allMedicines = new();
     private readonly List<CartItem> _cart = new();
+    private string _rateMode = "FIXED"; // FIXED or BATCH
 
     public PosView()
     {
@@ -24,7 +25,36 @@ public partial class PosView : UserControl
         CmbFormFilter.ItemsSource = formItems;
         CmbFormFilter.SelectedIndex = 0;
 
+        if (TxtVatPct != null && App.Settings.DefaultVatPercent > 0)
+            TxtVatPct.Text = App.Settings.DefaultVatPercent.ToString("0.##");
+
+        UpdateRateModeButtons();
         LoadData();
+    }
+
+    private void UpdateRateModeButtons()
+    {
+        if (BtnRateFixed == null || BtnRateBatch == null || TxtRateHint == null) return;
+        var primary = (Style)Application.Current.Resources["PrimaryButton"];
+        var outline = (Style)Application.Current.Resources["OutlineButton"];
+        var isFixed = _rateMode == "FIXED";
+        BtnRateFixed.Style = isFixed ? primary : outline;
+        BtnRateBatch.Style = isFixed ? outline : primary;
+        TxtRateHint.Text = isFixed
+            ? "Fixed Rate: uses medicine's fixed per-unit sale price"
+            : "Batch Wise: uses selected batch's sale price";
+    }
+
+    private void BtnRateFixed_Click(object sender, RoutedEventArgs e)
+    {
+        _rateMode = "FIXED";
+        UpdateRateModeButtons();
+    }
+
+    private void BtnRateBatch_Click(object sender, RoutedEventArgs e)
+    {
+        _rateMode = "BATCH";
+        UpdateRateModeButtons();
     }
 
     private void LoadData()
@@ -106,6 +136,11 @@ public partial class PosView : UserControl
 
     private void OpenQtyDialog(MedicineWithStock med)
     {
+        if (!med.IsActive)
+        {
+            MessageBox.Show($"'{med.BrandName}' is marked INACTIVE and cannot be sold.", "Medicine Inactive", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         var validBatches = med.Batches.Where(b => !b.IsExpired && b.TotalPieces(med.PcsPerPack) > 0).ToList();
         if (validBatches.Count == 0)
         {
@@ -113,7 +148,7 @@ public partial class PosView : UserControl
             return;
         }
 
-        var dlg = new QuantityCourseDialog(med) { Owner = Window.GetWindow(this) };
+        var dlg = new QuantityCourseDialog(med, _rateMode) { Owner = Window.GetWindow(this) };
         if (dlg.ShowDialog() != true || dlg.SelectedBatch == null) return;
 
         var newItem = new CartItem
@@ -121,7 +156,10 @@ public partial class PosView : UserControl
             Medicine = med.Medicine,
             Batch = dlg.SelectedBatch,
             Qty = dlg.SelectedQty,
-            IsPieceMode = dlg.IsPieceMode,
+            IsPieceMode = dlg.SelectedSaleUnit == "UNIT",
+            SaleUnit = dlg.SelectedSaleUnit,
+            RateMode = dlg.SelectedRateMode,
+            CustomUnitPrice = dlg.SelectedUnitPrice,
             PcsPerPack = med.PcsPerPack,
             DoseNote = dlg.DoseNote
         };
@@ -130,6 +168,7 @@ public partial class PosView : UserControl
         if (existing != null)
         {
             existing.Qty += newItem.Qty;
+            existing.CustomUnitPrice = newItem.CustomUnitPrice;
             if (!string.IsNullOrWhiteSpace(newItem.DoseNote)) existing.DoseNote = newItem.DoseNote;
         }
         else
@@ -174,11 +213,15 @@ public partial class PosView : UserControl
         return Math.Round(Math.Max(0, Math.Min(total, subtotal)), 2);
     }
 
+    private double GetVatPercent() => TxtVatPct == null ? 0 : Math.Min(100, ParseDouble(TxtVatPct));
+
     private double GetNetTotal()
     {
         var subtotal = _cart.Sum(c => c.LineTotal);
         var totalDiscount = GetTotalDiscount(subtotal);
-        return Math.Round(Math.Max(0, subtotal - totalDiscount), 2);
+        var taxable = Math.Max(0, subtotal - totalDiscount);
+        var vat = Math.Round(taxable * GetVatPercent() / 100.0, 2);
+        return Math.Round(taxable + vat, 2);
     }
 
     private void PaymentField_Changed(object sender, TextChangedEventArgs e) => RecalcTotals();
@@ -188,14 +231,18 @@ public partial class PosView : UserControl
         if (TxtSubtotal == null || TxtNetTotal == null || TxtDueChange == null) return;
         var subtotal = _cart.Sum(c => c.LineTotal);
         var totalDiscount = GetTotalDiscount(subtotal);
-        var net = Math.Round(Math.Max(0, subtotal - totalDiscount), 2);
+        var taxable = Math.Max(0, subtotal - totalDiscount);
+        var vatPct = GetVatPercent();
+        var vatAmt = Math.Round(taxable * vatPct / 100.0, 2);
+        var net = Math.Round(taxable + vatAmt, 2);
         var paid = ParseDouble(TxtCash) + ParseDouble(TxtBkash) + ParseDouble(TxtNagad);
         var due = paid < net ? net - paid : 0;
         var change = paid > net ? paid - net : 0;
 
-        TxtSubtotal.Text = totalDiscount > 0
-            ? $"Subtotal: Tk {subtotal:0.00} (-{totalDiscount:0.00})"
-            : $"Subtotal: Tk {subtotal:0.00}";
+        var summary = $"Subtotal: Tk {subtotal:0.00}";
+        if (totalDiscount > 0) summary += $" (-{totalDiscount:0.00})";
+        if (vatAmt > 0) summary += $" (+VAT {vatAmt:0.00})";
+        TxtSubtotal.Text = summary;
         TxtNetTotal.Text = $"NET: Tk {net:0.00}";
         TxtDueChange.Text = $"Due: Tk {due:0.00}  |  Change: Tk {change:0.00}";
     }
@@ -233,7 +280,7 @@ public partial class PosView : UserControl
                 customerNameInput: TxtCustomerName.Text,
                 customerPhoneInput: TxtCustomerPhone.Text,
                 discountAmount: totalDiscount,
-                vatPercent: 0,
+                vatPercent: GetVatPercent(),
                 cashPaid: ParseDouble(TxtCash),
                 bkashPaid: ParseDouble(TxtBkash),
                 nagadPaid: ParseDouble(TxtNagad),
@@ -244,6 +291,7 @@ public partial class PosView : UserControl
             _cart.Clear();
             TxtDiscountPct.Text = "0";
             TxtFlatDiscount.Text = "0";
+            TxtVatPct.Text = App.Settings.DefaultVatPercent > 0 ? App.Settings.DefaultVatPercent.ToString("0.##") : "0";
             TxtCustomerName.Text = "";
             TxtCustomerPhone.Text = "";
             TxtCash.Text = "0";

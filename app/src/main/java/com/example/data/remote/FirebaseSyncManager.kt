@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import com.google.android.gms.tasks.Task
@@ -59,10 +61,15 @@ class FirebaseSyncManager(
     private var metaListener: ValueEventListener? = null
     private var pushJob: Job? = null
     private var deviceId: String = ""
+    private val syncMutex = Mutex()
     @Volatile
     private var lastAppliedAt: Long = 0L
     @Volatile
     private var isApplyingRemote: Boolean = false
+    @Volatile
+    private var isPushing: Boolean = false
+    @Volatile
+    private var permissionBlocked: Boolean = false
     @Volatile
     private var started: Boolean = false
 
@@ -90,27 +97,7 @@ class FirebaseSyncManager(
                 initialHandshake()
 
                 // Real-time listener on syncMeta for instant PC <-> Android sync
-                val listener = object : ValueEventListener {
-                    override fun onDataChange(snapshot: DataSnapshot) {
-                        val remoteAt = snapshot.child("lastUpdatedAt").getValueLong(0L)
-                        val remoteBy = snapshot.child("lastUpdatedBy").getValueString()
-                        if (remoteAt <= 0L) return
-                        if (remoteBy == deviceId || remoteAt <= lastAppliedAt) return
-                        scope.launch {
-                            pullFromCloudInternal(expectedRemoteAt = remoteAt)
-                        }
-                    }
-
-                    override fun onCancelled(error: DatabaseError) {
-                        Log.w(TAG, "syncMeta listener cancelled: ${error.message}")
-                        _status.value = _status.value.copy(
-                            state = CloudSyncState.ERROR,
-                            message = friendlyError(error.message)
-                        )
-                    }
-                }
-                metaListener = listener
-                databaseRef?.child("syncMeta")?.addValueEventListener(listener)
+                ensureMetaListener()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to initialize Firebase sync", e)
                 _status.value = _status.value.copy(
@@ -121,8 +108,37 @@ class FirebaseSyncManager(
         }
     }
 
+    private fun ensureMetaListener() {
+        if (metaListener != null) return
+        val ref = databaseRef ?: return
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val remoteAt = snapshot.child("lastUpdatedAt").getValueLong(0L)
+                val remoteBy = snapshot.child("lastUpdatedBy").getValueString()
+                if (remoteAt <= 0L) return
+                if (isPushing || isApplyingRemote) return
+                if (remoteBy == deviceId || remoteAt <= lastAppliedAt) return
+                scope.launch {
+                    pullFromCloudInternal(expectedRemoteAt = remoteAt)
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "syncMeta listener cancelled: ${error.message}")
+                metaListener = null
+                if (isPermissionDenied(error.message)) permissionBlocked = true
+                _status.value = _status.value.copy(
+                    state = CloudSyncState.ERROR,
+                    message = friendlyError(error.message)
+                )
+            }
+        }
+        metaListener = listener
+        ref.child("syncMeta").addValueEventListener(listener)
+    }
+
     fun schedulePush() {
-        if (isApplyingRemote) return
+        if (isApplyingRemote || permissionBlocked) return
         pushJob?.cancel()
         pushJob = scope.launch {
             delay(1200L)
@@ -131,6 +147,7 @@ class FirebaseSyncManager(
     }
 
     suspend fun pushAllNow(): Result<Unit> = withContext(Dispatchers.IO) {
+        permissionBlocked = false
         if (!isNetworkAvailable()) {
             _status.value = _status.value.copy(
                 state = CloudSyncState.OFFLINE,
@@ -145,10 +162,11 @@ class FirebaseSyncManager(
         }
         if (deviceId.isBlank()) deviceId = prefs.getOrCreateDeviceId()
 
-        runCatching {
-            _status.value = _status.value.copy(state = CloudSyncState.SYNCING, message = "Pushing to cloud...")
-            val now = System.currentTimeMillis()
-            val st = prefs.settingsFlow.first()
+        syncMutex.withLock {
+            runCatching {
+                _status.value = _status.value.copy(state = CloudSyncState.SYNCING, message = "Pushing to cloud...")
+                val now = System.currentTimeMillis()
+                val st = prefs.settingsFlow.first()
 
             val payload = hashMapOf<String, Any?>(
                 "settings" to mapOf(
@@ -157,9 +175,9 @@ class FirebaseSyncManager(
                     "pharmacyPhone" to st.pharmacyPhone,
                     "licenseNo" to st.licenseNo,
                     "receiptFooter" to st.receiptFooter,
-                    "defaultVatPercent" to st.defaultVatPercent,
+                    "defaultVatPercent" to st.defaultVatPercent.finiteOrZero(),
                     "thermalWidthMm" to st.thermalWidthMm,
-                    "openingCashBalance" to st.openingCashBalance,
+                    "openingCashBalance" to st.openingCashBalance.finiteOrZero(),
                     "language" to st.language.code,
                     "themeMode" to st.themePreference.name
                 ),
@@ -187,8 +205,13 @@ class FirebaseSyncManager(
                         "barcode" to m.barcode,
                         "unitLabel" to m.unitLabel,
                         "minStockAlert" to m.minStockAlert,
-                        "vatPercent" to m.vatPercent,
+                        "vatPercent" to m.vatPercent.finiteOrZero(),
                         "rackNo" to m.rackNo,
+                        "boxPacking" to m.boxPacking,
+                        "unitsPerBox" to m.unitsPerBox,
+                        "stripPacking" to m.stripPacking,
+                        "fixedSaleRate" to m.fixedSaleRate.finiteOrZero(),
+                        "status" to m.status,
                         "createdAt" to m.createdAt
                     )
                 },
@@ -199,13 +222,14 @@ class FirebaseSyncManager(
                         "batchNo" to b.batchNo,
                         "mfgDate" to b.mfgDate,
                         "expiryDate" to b.expiryDate,
-                        "purchasePrice" to b.purchasePrice,
-                        "sellingPrice" to b.sellingPrice,
-                        "wholesalePrice" to b.wholesalePrice,
+                        "purchasePrice" to b.purchasePrice.finiteOrZero(),
+                        "sellingPrice" to b.sellingPrice.finiteOrZero(),
+                        "wholesalePrice" to b.wholesalePrice.finiteOrZero(),
                         "availableQty" to b.availableQty,
                         "loosePieces" to b.loosePieces,
                         "initialQty" to b.initialQty,
                         "supplierId" to b.supplierId,
+                        "mrp" to b.mrp.finiteOrZero(),
                         "createdAt" to b.createdAt
                     )
                 },
@@ -274,22 +298,30 @@ class FirebaseSyncManager(
                         "lineProfit" to si.lineProfit,
                         "isPieceMode" to si.isPieceMode,
                         "pcsPerPack" to si.pcsPerPack,
-                        "doseNote" to si.doseNote
+                        "doseNote" to si.doseNote,
+                        "saleUnit" to si.saleUnit,
+                        "rateMode" to si.rateMode
                     )
                 },
                 "purchases" to dao.getAllPurchasesOnce().associate { p ->
                     p.id.toString() to mapOf(
                         "id" to p.id,
                         "invoiceNo" to p.invoiceNo,
+                        "clientRequestId" to p.clientRequestId,
                         "supplierId" to p.supplierId,
                         "supplierName" to p.supplierName,
-                        "totalAmount" to p.totalAmount,
-                        "paidAmount" to p.paidAmount,
-                        "dueAmount" to p.dueAmount,
+                        "totalAmount" to p.totalAmount.finiteOrZero(),
+                        "paidAmount" to p.paidAmount.finiteOrZero(),
+                        "dueAmount" to p.dueAmount.finiteOrZero(),
                         "paymentMethod" to p.paymentMethod,
                         "note" to p.note,
+                        "discountAmount" to p.discountAmount.finiteOrZero(),
+                        "status" to p.status,
+                        "totalQuantity" to p.totalQuantity,
                         "createdBy" to p.createdBy,
-                        "purchaseDate" to p.purchaseDate
+                        "purchaseDate" to p.purchaseDate,
+                        "updatedAt" to p.updatedAt,
+                        "updatedBy" to p.updatedBy
                     )
                 },
                 "purchaseItems" to dao.getAllPurchaseItemsOnce().associate { pi ->
@@ -298,14 +330,61 @@ class FirebaseSyncManager(
                         "purchaseId" to pi.purchaseId,
                         "medicineId" to pi.medicineId,
                         "medicineName" to pi.medicineName,
+                        "batchId" to pi.batchId,
                         "batchNo" to pi.batchNo,
                         "mfgDate" to pi.mfgDate,
                         "expiryDate" to pi.expiryDate,
                         "qty" to pi.qty,
-                        "purchasePrice" to pi.purchasePrice,
-                        "sellingPrice" to pi.sellingPrice,
-                        "wholesalePrice" to pi.wholesalePrice,
-                        "lineTotal" to pi.lineTotal
+                        "purchasePrice" to pi.purchasePrice.finiteOrZero(),
+                        "purchaseRatePerUnit" to pi.purchaseRatePerUnit.finiteOrZero(),
+                        "salePricePerUnit" to pi.salePricePerUnit.finiteOrZero(),
+                        "sellingPrice" to pi.sellingPrice.finiteOrZero(),
+                        "wholesalePrice" to pi.wholesalePrice.finiteOrZero(),
+                        "lineTotal" to pi.lineTotal.finiteOrZero(),
+                        "unitsPerBox" to pi.unitsPerBox,
+                        "mrp" to pi.mrp.finiteOrZero(),
+                        "returnedQty" to pi.returnedQty
+                    )
+                },
+                "purchaseReturns" to dao.getAllPurchaseReturnsOnce().associate { pr ->
+                    pr.id.toString() to mapOf(
+                        "id" to pr.id,
+                        "originalPurchaseId" to pr.originalPurchaseId,
+                        "originalInvoiceNo" to pr.originalInvoiceNo,
+                        "returnInvoiceNo" to pr.returnInvoiceNo,
+                        "returnDate" to pr.returnDate,
+                        "returnAmount" to pr.returnAmount.finiteOrZero(),
+                        "totalQty" to pr.totalQty,
+                        "reason" to pr.reason,
+                        "status" to pr.status,
+                        "createdAt" to pr.createdAt,
+                        "createdBy" to pr.createdBy
+                    )
+                },
+                "purchaseReturnItems" to dao.getAllPurchaseReturnItemsOnce().associate { pri ->
+                    pri.id.toString() to mapOf(
+                        "id" to pri.id,
+                        "returnId" to pri.returnId,
+                        "purchaseItemId" to pri.purchaseItemId,
+                        "medicineId" to pri.medicineId,
+                        "medicineName" to pri.medicineName,
+                        "batchId" to pri.batchId,
+                        "batchNo" to pri.batchNo,
+                        "quantity" to pri.quantity,
+                        "returnRate" to pri.returnRate.finiteOrZero(),
+                        "lineTotal" to pri.lineTotal.finiteOrZero()
+                    )
+                },
+                "purchaseAuditLogs" to dao.getAllPurchaseAuditLogsOnce().take(300).associate { pal ->
+                    pal.id.toString() to mapOf(
+                        "id" to pal.id,
+                        "purchaseId" to pal.purchaseId,
+                        "invoiceNo" to pal.invoiceNo,
+                        "action" to pal.action,
+                        "oldData" to pal.oldData,
+                        "newData" to pal.newData,
+                        "createdAt" to pal.createdAt,
+                        "createdBy" to pal.createdBy
                     )
                 },
                 "expenses" to dao.getAllExpensesOnce().associate { e ->
@@ -369,26 +448,58 @@ class FirebaseSyncManager(
                 )
             )
 
-            // Mark locally before write so our own listener won't bounce it back
-            lastAppliedAt = now
-            ref.setValue(payload).awaitTask()
-            prefs.setLastSyncAt(now)
-            _status.value = _status.value.copy(
-                state = CloudSyncState.SYNCED,
-                lastSyncedAt = now,
-                message = "Synced with Firebase"
-            )
-            Unit
-        }.onFailure { e ->
-            Log.e(TAG, "Push failed", e)
-            _status.value = _status.value.copy(
-                state = CloudSyncState.ERROR,
-                message = friendlyError(e.message)
-            )
+                isPushing = true
+                try {
+                    withTimeout(20_000L) {
+                        ref.setValue(payload).awaitTask()
+                    }
+                    // Best-effort mirror to structured /pharmacy node for cross-platform integrations
+                    runCatching {
+                        val pharmacyMirror = mapOf(
+                            "purchases" to payload["purchases"],
+                            "purchase_items" to payload["purchaseItems"],
+                            "medicine_batches" to payload["batches"],
+                            "purchase_returns" to payload["purchaseReturns"],
+                            "purchase_return_items" to payload["purchaseReturnItems"],
+                            "stock_ledger" to payload["stockLedger"],
+                            "purchase_audit_logs" to payload["purchaseAuditLogs"]
+                        )
+                        withTimeout(12_000L) {
+                            FirebaseDatabase.getInstance(RTDB_URL).getReference("pharmacy").setValue(pharmacyMirror).awaitTask()
+                        }
+                    }.onFailure { mirrorErr ->
+                        Log.w(TAG, "Optional /pharmacy mirror skipped: ${mirrorErr.message}")
+                    }
+                    lastAppliedAt = now
+                    prefs.setLastSyncAt(now)
+                    permissionBlocked = false
+                    ensureMetaListener()
+                    _status.value = _status.value.copy(
+                        state = CloudSyncState.SYNCED,
+                        lastSyncedAt = now,
+                        message = "Synced with Firebase"
+                    )
+                } finally {
+                    isPushing = false
+                }
+                Unit
+            }.onFailure { e ->
+                if (isPermissionDenied(e.message)) {
+                    permissionBlocked = true
+                    Log.w(TAG, "Push blocked: Firebase RTDB rules deny write to /$ROOT_PATH")
+                } else {
+                    Log.w(TAG, "Push failed: ${e.message}")
+                }
+                _status.value = _status.value.copy(
+                    state = CloudSyncState.ERROR,
+                    message = friendlyError(e.message)
+                )
+            }
         }
     }
 
     suspend fun pullNow(): Result<Unit> = withContext(Dispatchers.IO) {
+        permissionBlocked = false
         pullFromCloudInternal(expectedRemoteAt = null)
     }
 
@@ -396,7 +507,10 @@ class FirebaseSyncManager(
         if (!isNetworkAvailable()) return
         val ref = databaseRef ?: return
         runCatching {
-            val metaSnap = ref.child("syncMeta").get().awaitTask()
+            val metaSnap = withTimeout(15_000L) {
+                ref.child("syncMeta").get().awaitTask()
+            }
+            permissionBlocked = false
             val remoteAt = metaSnap.child("lastUpdatedAt").getValueLong(0L)
             if (remoteAt > lastAppliedAt) {
                 pullFromCloudInternal(expectedRemoteAt = remoteAt)
@@ -420,7 +534,12 @@ class FirebaseSyncManager(
                 )
             }
         }.onFailure { e ->
-            Log.w(TAG, "Initial handshake failed", e)
+            if (isPermissionDenied(e.message)) {
+                permissionBlocked = true
+                Log.w(TAG, "Initial handshake blocked: Firebase RTDB rules deny read on /$ROOT_PATH")
+            } else {
+                Log.w(TAG, "Initial handshake failed: ${e.message}")
+            }
             _status.value = _status.value.copy(
                 state = CloudSyncState.ERROR,
                 message = friendlyError(e.message)
@@ -442,100 +561,139 @@ class FirebaseSyncManager(
             return Result.failure(it)
         }
 
-        return runCatching {
-            _status.value = _status.value.copy(state = CloudSyncState.SYNCING, message = "Syncing from cloud...")
-            val snap = ref.get().awaitTask()
-            if (!snap.exists()) {
-                _status.value = _status.value.copy(
-                    state = CloudSyncState.SYNCED,
-                    message = "Cloud empty — ready to push"
-                )
-                return@runCatching
-            }
-
-            isApplyingRemote = true
-            try {
-                val users = snap.child("users").children.mapNotNull { it.toUserAccount() }
-                val medicines = snap.child("medicines").children.mapNotNull { it.toMedicine() }
-                val batches = snap.child("batches").children.mapNotNull { it.toBatch() }
-                val customers = snap.child("customers").children.mapNotNull { it.toCustomer() }
-                val suppliers = snap.child("suppliers").children.mapNotNull { it.toSupplier() }
-                val sales = snap.child("sales").children.mapNotNull { it.toSale() }
-                val saleItems = snap.child("saleItems").children.mapNotNull { it.toSaleItem() }
-                val purchases = snap.child("purchases").children.mapNotNull { it.toPurchase() }
-                val purchaseItems = snap.child("purchaseItems").children.mapNotNull { it.toPurchaseItem() }
-                val expenses = snap.child("expenses").children.mapNotNull { it.toExpense() }
-                val payments = snap.child("payments").children.mapNotNull { it.toPayment() }
-                val ledger = snap.child("stockLedger").children.mapNotNull { it.toLedger() }
-                val logs = snap.child("auditLogs").children.mapNotNull { it.toAuditLog() }
-
-                db.withTransaction {
-                    dao.clearSaleItems()
-                    dao.clearSales()
-                    dao.clearPurchaseItems()
-                    dao.clearPurchases()
-                    dao.clearStockLedger()
-                    dao.clearPayments()
-                    dao.clearExpenses()
-                    dao.clearBatches()
-                    dao.clearMedicines()
-                    dao.clearCustomers()
-                    dao.clearSuppliers()
-                    dao.clearAuditLogs()
-
-                    // Never wipe users if cloud node is empty (prevents locking out Super Admin)
-                    if (users.isNotEmpty()) {
-                        dao.clearUsers()
-                        dao.insertUsersReplace(users)
-                    }
-                    if (customers.isNotEmpty()) dao.insertCustomersReplace(customers)
-                    if (suppliers.isNotEmpty()) dao.insertSuppliersReplace(suppliers)
-                    if (medicines.isNotEmpty()) dao.insertMedicinesReplace(medicines)
-                    if (batches.isNotEmpty()) dao.insertBatchesReplace(batches)
-                    if (sales.isNotEmpty()) dao.insertSalesReplace(sales)
-                    if (saleItems.isNotEmpty()) dao.insertSaleItemsReplace(saleItems)
-                    if (purchases.isNotEmpty()) dao.insertPurchasesReplace(purchases)
-                    if (purchaseItems.isNotEmpty()) dao.insertPurchaseItemsReplace(purchaseItems)
-                    if (expenses.isNotEmpty()) dao.insertExpensesReplace(expenses)
-                    if (payments.isNotEmpty()) dao.insertPaymentsReplace(payments)
-                    if (ledger.isNotEmpty()) dao.insertStockLedgerReplace(ledger)
-                    if (logs.isNotEmpty()) dao.insertAuditLogsReplace(logs)
+        return syncMutex.withLock {
+            runCatching {
+                _status.value = _status.value.copy(state = CloudSyncState.SYNCING, message = "Syncing from cloud...")
+                val snap = withTimeout(20_000L) {
+                    ref.get().awaitTask()
                 }
-
-                val settingsSnap = snap.child("settings")
-                if (settingsSnap.exists()) {
-                    prefs.applyRemoteSettings(
-                        name = settingsSnap.child("pharmacyName").getValueString("MediDesk Pharmacy"),
-                        address = settingsSnap.child("pharmacyAddress").getValueString(),
-                        phone = settingsSnap.child("pharmacyPhone").getValueString(),
-                        license = settingsSnap.child("licenseNo").getValueString(),
-                        vatPercent = settingsSnap.child("defaultVatPercent").getValueDouble(0.0),
-                        thermalWidthMm = settingsSnap.child("thermalWidthMm").getValueInt(80),
-                        footer = settingsSnap.child("receiptFooter").getValueString("Thank you for visiting."),
-                        openingCash = settingsSnap.child("openingCashBalance").getValueDouble(0.0)
+                if (!snap.exists()) {
+                    ensureMetaListener()
+                    _status.value = _status.value.copy(
+                        state = CloudSyncState.SYNCED,
+                        message = "Cloud empty — ready to push"
                     )
+                    return@runCatching
                 }
 
-                val remoteAt = expectedRemoteAt
-                    ?: snap.child("syncMeta/lastUpdatedAt").getValueLong(System.currentTimeMillis())
-                lastAppliedAt = remoteAt
-                prefs.setLastSyncAt(remoteAt)
+                isApplyingRemote = true
+                try {
+                    val users = snap.child("users").children.mapNotNull { it.toUserAccount() }
+                        .distinctBy { it.username.trim().lowercase() }
+                    val medicines = snap.child("medicines").children.mapNotNull { it.toMedicine() }
+                        .distinctBy { it.id }
+                    val batches = snap.child("batches").children.mapNotNull { it.toBatch() }
+                        .distinctBy { it.id }
+                    val customers = snap.child("customers").children.mapNotNull { it.toCustomer() }
+                        .distinctBy { it.id }
+                    val suppliers = snap.child("suppliers").children.mapNotNull { it.toSupplier() }
+                        .distinctBy { it.id }
+                    val sales = snap.child("sales").children.mapNotNull { it.toSale() }
+                        .distinctBy { it.invoiceNo }
+                        .distinctBy { it.clientRequestId }
+                    val saleItems = snap.child("saleItems").children.mapNotNull { it.toSaleItem() }
+                        .distinctBy { it.id }
+                    val purchases = snap.child("purchases").children.mapNotNull { it.toPurchase() }
+                        .distinctBy { it.invoiceNo }
+                        .distinctBy { it.clientRequestId.ifBlank { it.invoiceNo } }
+                    val purchaseItems = snap.child("purchaseItems").children.mapNotNull { it.toPurchaseItem() }
+                        .distinctBy { it.id }
+                    val purchaseReturns = snap.child("purchaseReturns").children.mapNotNull { it.toPurchaseReturn() }
+                        .distinctBy { it.returnInvoiceNo }
+                    val purchaseReturnItems = snap.child("purchaseReturnItems").children.mapNotNull { it.toPurchaseReturnItem() }
+                        .distinctBy { it.id }
+                    val purchaseAuditLogs = snap.child("purchaseAuditLogs").children.mapNotNull { it.toPurchaseAuditLog() }
+                        .distinctBy { it.id }
+                    val expenses = snap.child("expenses").children.mapNotNull { it.toExpense() }
+                        .distinctBy { it.id }
+                    val payments = snap.child("payments").children.mapNotNull { it.toPayment() }
+                        .distinctBy { it.id }
+                    val ledger = snap.child("stockLedger").children.mapNotNull { it.toLedger() }
+                        .distinctBy { it.id }
+                    val logs = snap.child("auditLogs").children.mapNotNull { it.toAuditLog() }
+                        .distinctBy { it.id }
 
+                    db.withTransaction {
+                        dao.clearSaleItems()
+                        dao.clearSales()
+                        dao.clearPurchaseReturnItems()
+                        dao.clearPurchaseReturns()
+                        dao.clearPurchaseAuditLogs()
+                        dao.clearPurchaseItems()
+                        dao.clearPurchases()
+                        dao.clearStockLedger()
+                        dao.clearPayments()
+                        dao.clearExpenses()
+                        dao.clearBatches()
+                        dao.clearMedicines()
+                        dao.clearCustomers()
+                        dao.clearSuppliers()
+                        dao.clearAuditLogs()
+
+                        // Never wipe users if cloud node is empty (prevents locking out Super Admin)
+                        if (users.isNotEmpty()) {
+                            dao.clearUsers()
+                            dao.insertUsersReplace(users)
+                        }
+                        if (customers.isNotEmpty()) dao.insertCustomersReplace(customers)
+                        if (suppliers.isNotEmpty()) dao.insertSuppliersReplace(suppliers)
+                        if (medicines.isNotEmpty()) dao.insertMedicinesReplace(medicines)
+                        if (batches.isNotEmpty()) dao.insertBatchesReplace(batches)
+                        if (sales.isNotEmpty()) dao.insertSalesReplace(sales)
+                        if (saleItems.isNotEmpty()) dao.insertSaleItemsReplace(saleItems)
+                        if (purchases.isNotEmpty()) dao.insertPurchasesReplace(purchases)
+                        if (purchaseItems.isNotEmpty()) dao.insertPurchaseItemsReplace(purchaseItems)
+                        if (purchaseReturns.isNotEmpty()) dao.insertPurchaseReturnsReplace(purchaseReturns)
+                        if (purchaseReturnItems.isNotEmpty()) dao.insertPurchaseReturnItemsReplace(purchaseReturnItems)
+                        if (purchaseAuditLogs.isNotEmpty()) dao.insertPurchaseAuditLogsReplace(purchaseAuditLogs)
+                        if (expenses.isNotEmpty()) dao.insertExpensesReplace(expenses)
+                        if (payments.isNotEmpty()) dao.insertPaymentsReplace(payments)
+                        if (ledger.isNotEmpty()) dao.insertStockLedgerReplace(ledger)
+                        if (logs.isNotEmpty()) dao.insertAuditLogsReplace(logs)
+                    }
+
+                    val settingsSnap = snap.child("settings")
+                    if (settingsSnap.exists()) {
+                        prefs.applyRemoteSettings(
+                            name = settingsSnap.child("pharmacyName").getValueString("MediDesk Pharmacy"),
+                            address = settingsSnap.child("pharmacyAddress").getValueString(),
+                            phone = settingsSnap.child("pharmacyPhone").getValueString(),
+                            license = settingsSnap.child("licenseNo").getValueString(),
+                            vatPercent = settingsSnap.child("defaultVatPercent").getValueDouble(0.0),
+                            thermalWidthMm = settingsSnap.child("thermalWidthMm").getValueInt(80),
+                            footer = settingsSnap.child("receiptFooter").getValueString("Thank you for visiting."),
+                            openingCash = settingsSnap.child("openingCashBalance").getValueDouble(0.0)
+                        )
+                    }
+
+                    val remoteAt = expectedRemoteAt
+                        ?: snap.child("syncMeta/lastUpdatedAt").getValueLong(System.currentTimeMillis())
+                    lastAppliedAt = remoteAt
+                    prefs.setLastSyncAt(remoteAt)
+                    permissionBlocked = false
+                    ensureMetaListener()
+
+                    _status.value = _status.value.copy(
+                        state = CloudSyncState.SYNCED,
+                        lastSyncedAt = remoteAt,
+                        message = "Synced from cloud"
+                    )
+                } finally {
+                    isApplyingRemote = false
+                }
+                Unit
+            }.onFailure { e ->
+                if (isPermissionDenied(e.message)) {
+                    permissionBlocked = true
+                    Log.w(TAG, "Pull blocked: Firebase RTDB rules deny read on /$ROOT_PATH")
+                } else {
+                    Log.w(TAG, "Pull failed: ${e.message}")
+                }
                 _status.value = _status.value.copy(
-                    state = CloudSyncState.SYNCED,
-                    lastSyncedAt = remoteAt,
-                    message = "Synced from cloud"
+                    state = CloudSyncState.ERROR,
+                    message = friendlyError(e.message)
                 )
-            } finally {
-                isApplyingRemote = false
             }
-            Unit
-        }.onFailure { e ->
-            Log.e(TAG, "Pull failed", e)
-            _status.value = _status.value.copy(
-                state = CloudSyncState.ERROR,
-                message = friendlyError(e.message)
-            )
         }
     }
 
@@ -546,15 +704,26 @@ class FirebaseSyncManager(
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
+    private fun isPermissionDenied(raw: String?): Boolean {
+        val msg = raw.orEmpty()
+        return msg.contains("permission", ignoreCase = true) || msg.contains("401")
+    }
+
     private fun friendlyError(raw: String?): String {
         val msg = raw.orEmpty()
         return when {
-            msg.contains("permission", ignoreCase = true) -> "Permission denied — check Firebase RTDB Rules"
-            msg.contains("network", ignoreCase = true) || msg.contains("unreachable", ignoreCase = true) -> "Network unavailable"
+            isPermissionDenied(msg) ->
+                "Permission denied — update Firebase RTDB Rules for /medidesk"
+            msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true) ->
+                "Connection timed out — check internet"
+            msg.contains("network", ignoreCase = true) || msg.contains("unreachable", ignoreCase = true) ->
+                "Network unavailable"
             msg.isBlank() -> "Sync failed"
-            else -> msg.take(70)
+            else -> msg.take(75)
         }
     }
+
+    private fun Double.finiteOrZero(): Double = if (isFinite()) this else 0.0
 
     private fun DataSnapshot.getValueString(default: String = ""): String =
         value?.toString() ?: default
@@ -562,7 +731,7 @@ class FirebaseSyncManager(
     private fun DataSnapshot.getValueLong(default: Long = 0L): Long = when (val v = value) {
         is Long -> v
         is Int -> v.toLong()
-        is Double -> v.toLong()
+        is Double -> if (v.isFinite()) v.toLong() else default
         is String -> v.toLongOrNull() ?: default
         else -> default
     }
@@ -571,7 +740,7 @@ class FirebaseSyncManager(
         null -> null
         is Long -> v.takeIf { it > 0L }
         is Int -> v.toLong().takeIf { it > 0L }
-        is Double -> v.toLong().takeIf { it > 0L }
+        is Double -> if (v.isFinite()) v.toLong().takeIf { it > 0L } else null
         is String -> v.toLongOrNull()?.takeIf { it > 0L }
         else -> null
     }
@@ -579,10 +748,10 @@ class FirebaseSyncManager(
     private fun DataSnapshot.getValueInt(default: Int = 0): Int = getValueLong(default.toLong()).toInt()
 
     private fun DataSnapshot.getValueDouble(default: Double = 0.0): Double = when (val v = value) {
-        is Double -> v
+        is Double -> if (v.isFinite()) v else default
         is Long -> v.toDouble()
         is Int -> v.toDouble()
-        is String -> v.toDoubleOrNull() ?: default
+        is String -> v.toDoubleOrNull()?.takeIf { it.isFinite() } ?: default
         else -> default
     }
 
@@ -629,6 +798,11 @@ class FirebaseSyncManager(
             minStockAlert = child("minStockAlert").getValueInt(15),
             vatPercent = child("vatPercent").getValueDouble(0.0),
             rackNo = child("rackNo").getValueString(),
+            boxPacking = child("boxPacking").getValueString(),
+            unitsPerBox = child("unitsPerBox").getValueInt(parsePcsPerPack(child("unitLabel").getValueString("Strip (10)"))).coerceAtLeast(1),
+            stripPacking = child("stripPacking").getValueString(),
+            fixedSaleRate = child("fixedSaleRate").getValueDouble(0.0),
+            status = child("status").getValueString("ACTIVE").ifBlank { "ACTIVE" },
             createdAt = child("createdAt").getValueLong(System.currentTimeMillis())
         )
     }
@@ -650,6 +824,7 @@ class FirebaseSyncManager(
             loosePieces = child("loosePieces").getValueInt(),
             initialQty = child("initialQty").getValueInt(),
             supplierId = child("supplierId").getValueNullableLong(),
+            mrp = child("mrp").getValueDouble(0.0),
             createdAt = child("createdAt").getValueLong(System.currentTimeMillis())
         )
     }
@@ -737,7 +912,9 @@ class FirebaseSyncManager(
             lineProfit = child("lineProfit").getValueDouble(),
             isPieceMode = child("isPieceMode").getValueBool(),
             pcsPerPack = child("pcsPerPack").getValueInt(1),
-            doseNote = child("doseNote").getValueString()
+            doseNote = child("doseNote").getValueString(),
+            saleUnit = child("saleUnit").getValueString(),
+            rateMode = child("rateMode").getValueString("BATCH").ifBlank { "BATCH" }
         )
     }
 
@@ -746,6 +923,7 @@ class FirebaseSyncManager(
         val id = child("id").getValueLong(key?.toLongOrNull() ?: 0L)
         val inv = child("invoiceNo").getValueString()
         if (id <= 0L || inv.isBlank()) return null
+        val pDate = child("purchaseDate").getValueLong(System.currentTimeMillis())
         return Purchase(
             id = id,
             invoiceNo = inv,
@@ -756,8 +934,14 @@ class FirebaseSyncManager(
             dueAmount = child("dueAmount").getValueDouble(),
             paymentMethod = child("paymentMethod").getValueString("CASH"),
             note = child("note").getValueString(),
+            discountAmount = child("discountAmount").getValueDouble(0.0),
+            status = child("status").getValueString("COMPLETED").ifBlank { "COMPLETED" },
             createdBy = child("createdBy").getValueString(),
-            purchaseDate = child("purchaseDate").getValueLong(System.currentTimeMillis())
+            purchaseDate = pDate,
+            clientRequestId = child("clientRequestId").getValueString(inv).ifBlank { inv },
+            totalQuantity = child("totalQuantity").getValueInt(0),
+            updatedAt = child("updatedAt").getValueLong(pDate),
+            updatedBy = child("updatedBy").getValueString()
         )
     }
 
@@ -777,7 +961,68 @@ class FirebaseSyncManager(
             purchasePrice = child("purchasePrice").getValueDouble(),
             sellingPrice = child("sellingPrice").getValueDouble(),
             wholesalePrice = child("wholesalePrice").getValueDouble(),
+            lineTotal = child("lineTotal").getValueDouble(),
+            unitsPerBox = child("unitsPerBox").getValueInt(1).coerceAtLeast(1),
+            mrp = child("mrp").getValueDouble(0.0),
+            returnedQty = child("returnedQty").getValueInt(0),
+            batchId = child("batchId").getValueLong(0L),
+            purchaseRatePerUnit = child("purchaseRatePerUnit").getValueDouble(0.0),
+            salePricePerUnit = child("salePricePerUnit").getValueDouble(0.0)
+        )
+    }
+
+    private fun DataSnapshot.toPurchaseReturn(): PurchaseReturn? {
+        if (!exists()) return null
+        val id = child("id").getValueLong(key?.toLongOrNull() ?: 0L)
+        val retInv = child("returnInvoiceNo").getValueString()
+        if (id <= 0L || retInv.isBlank()) return null
+        val rDate = child("returnDate").getValueLong(System.currentTimeMillis())
+        return PurchaseReturn(
+            id = id,
+            originalPurchaseId = child("originalPurchaseId").getValueLong(),
+            originalInvoiceNo = child("originalInvoiceNo").getValueString(),
+            returnInvoiceNo = retInv,
+            returnDate = rDate,
+            returnAmount = child("returnAmount").getValueDouble(),
+            totalQty = child("totalQty").getValueInt(),
+            reason = child("reason").getValueString(),
+            status = child("status").getValueString("COMPLETED").ifBlank { "COMPLETED" },
+            createdAt = child("createdAt").getValueLong(rDate),
+            createdBy = child("createdBy").getValueString()
+        )
+    }
+
+    private fun DataSnapshot.toPurchaseReturnItem(): PurchaseReturnItem? {
+        if (!exists()) return null
+        val id = child("id").getValueLong(key?.toLongOrNull() ?: 0L)
+        if (id <= 0L) return null
+        return PurchaseReturnItem(
+            id = id,
+            returnId = child("returnId").getValueLong(),
+            purchaseItemId = child("purchaseItemId").getValueLong(),
+            medicineId = child("medicineId").getValueLong(),
+            medicineName = child("medicineName").getValueString(),
+            batchId = child("batchId").getValueLong(),
+            batchNo = child("batchNo").getValueString(),
+            quantity = child("quantity").getValueInt(),
+            returnRate = child("returnRate").getValueDouble(),
             lineTotal = child("lineTotal").getValueDouble()
+        )
+    }
+
+    private fun DataSnapshot.toPurchaseAuditLog(): PurchaseAuditLog? {
+        if (!exists()) return null
+        val id = child("id").getValueLong(key?.toLongOrNull() ?: 0L)
+        if (id <= 0L) return null
+        return PurchaseAuditLog(
+            id = id,
+            purchaseId = child("purchaseId").getValueLong(),
+            invoiceNo = child("invoiceNo").getValueString(),
+            action = child("action").getValueString(),
+            oldData = child("oldData").getValueString(),
+            newData = child("newData").getValueString(),
+            createdAt = child("createdAt").getValueLong(System.currentTimeMillis()),
+            createdBy = child("createdBy").getValueString()
         )
     }
 

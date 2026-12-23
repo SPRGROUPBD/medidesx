@@ -36,6 +36,11 @@ data class Medicine(
     val minStockAlert: Int = 15,
     val vatPercent: Double = 0.0,
     val rackNo: String = "",
+    val boxPacking: String = "",
+    val unitsPerBox: Int = 10,
+    val stripPacking: String = "",
+    val fixedSaleRate: Double = 0.0,
+    val status: String = "ACTIVE", // ACTIVE, INACTIVE
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -56,6 +61,7 @@ data class MedicineBatch(
     val loosePieces: Int = 0,
     val initialQty: Int,
     val supplierId: Long? = null,
+    val mrp: Double = 0.0,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -82,6 +88,20 @@ fun parsePcsPerPack(unitLabel: String): Int {
     }
 }
 
+fun parseStripSize(stripPacking: String): Int {
+    val num = Regex("(\\d+)").find(stripPacking)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    return if (num != null && num > 0) num else 0
+}
+
+fun Medicine.effectiveUnitsPerBox(): Int =
+    if (unitsPerBox > 0) unitsPerBox else parsePcsPerPack(unitLabel).coerceAtLeast(1)
+
+fun Medicine.effectiveFixedUnitRate(fallbackBatchPrice: Double = 0.0): Double {
+    if (fixedSaleRate > 0.0) return fixedSaleRate
+    val upb = effectiveUnitsPerBox()
+    return if (fallbackBatchPrice > 0.0) fallbackBatchPrice / upb else 0.0
+}
+
 fun MedicineBatch.totalPieces(pcsPerPack: Int): Int =
     availableQty * pcsPerPack.coerceAtLeast(1) + loosePieces
 
@@ -89,9 +109,17 @@ fun formatStockSummary(packs: Int, loose: Int, pcsPerPack: Int): String {
     return if (pcsPerPack <= 1 || loose == 0) {
         packs.toString()
     } else {
-        "${packs}s + ${loose}p"
+        "${packs}b + ${loose}u"
     }
 }
+
+fun saleUnitMultiplier(saleUnit: String, isPieceMode: Boolean, unitsPerBox: Int, stripPacking: String): Int =
+    when (saleUnit.uppercase()) {
+        "UNIT" -> 1
+        "STRIP" -> parseStripSize(stripPacking).takeIf { it > 0 } ?: 10.coerceAtMost(unitsPerBox.coerceAtLeast(1))
+        "BOX" -> unitsPerBox.coerceAtLeast(1)
+        else -> if (isPieceMode) 1 else unitsPerBox.coerceAtLeast(1)
+    }
 
 @Entity(tableName = "customers")
 data class Customer(
@@ -164,12 +192,14 @@ data class SaleItem(
     val lineProfit: Double,
     val isPieceMode: Boolean = false,
     val pcsPerPack: Int = 1,
-    val doseNote: String = ""
+    val doseNote: String = "",
+    val saleUnit: String = "", // UNIT, STRIP, BOX
+    val rateMode: String = "BATCH" // FIXED, BATCH
 )
 
 @Entity(
     tableName = "purchases",
-    indices = [Index(value = ["invoiceNo"], unique = true)]
+    indices = [Index(value = ["invoiceNo"], unique = true), Index(value = ["clientRequestId"], unique = true)]
 )
 data class Purchase(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -181,8 +211,14 @@ data class Purchase(
     val dueAmount: Double,
     val paymentMethod: String = "CASH",
     val note: String = "",
+    val discountAmount: Double = 0.0,
+    val status: String = "COMPLETED", // COMPLETED, PARTIAL_RETURN, RETURNED, CANCELLED
     val createdBy: String,
-    val purchaseDate: Long = System.currentTimeMillis()
+    val purchaseDate: Long = System.currentTimeMillis(),
+    val clientRequestId: String = "",
+    val totalQuantity: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val updatedBy: String = ""
 )
 
 @Entity(
@@ -197,11 +233,67 @@ data class PurchaseItem(
     val batchNo: String,
     val mfgDate: String,
     val expiryDate: String,
-    val qty: Int,
+    val qty: Int, // smallest selling units when unitsPerBox == 1, or boxes otherwise
     val purchasePrice: Double,
     val sellingPrice: Double,
     val wholesalePrice: Double,
+    val lineTotal: Double,
+    val unitsPerBox: Int = 1,
+    val mrp: Double = 0.0,
+    val returnedQty: Int = 0,
+    val batchId: Long = 0L,
+    val purchaseRatePerUnit: Double = 0.0,
+    val salePricePerUnit: Double = 0.0
+)
+
+@Entity(
+    tableName = "purchase_returns",
+    indices = [Index(value = ["originalPurchaseId"]), Index(value = ["returnInvoiceNo"], unique = true)]
+)
+data class PurchaseReturn(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val originalPurchaseId: Long,
+    val originalInvoiceNo: String,
+    val returnInvoiceNo: String,
+    val returnDate: Long = System.currentTimeMillis(),
+    val returnAmount: Double,
+    val totalQty: Int,
+    val reason: String = "",
+    val status: String = "COMPLETED", // COMPLETED, CANCELLED
+    val createdAt: Long = System.currentTimeMillis(),
+    val createdBy: String
+)
+
+@Entity(
+    tableName = "purchase_return_items",
+    indices = [Index(value = ["returnId"]), Index(value = ["medicineId"]), Index(value = ["batchId"])]
+)
+data class PurchaseReturnItem(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val returnId: Long,
+    val purchaseItemId: Long,
+    val medicineId: Long,
+    val medicineName: String,
+    val batchId: Long,
+    val batchNo: String,
+    val quantity: Int,
+    val returnRate: Double,
     val lineTotal: Double
+)
+
+@Entity(
+    tableName = "purchase_audit_logs",
+    indices = [Index(value = ["purchaseId"])]
+)
+data class PurchaseAuditLog(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val purchaseId: Long,
+    val invoiceNo: String,
+    val action: String, // CREATE, EDIT, RETURN, CANCEL
+    val oldData: String = "",
+    val newData: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val createdBy: String
 )
 
 @Entity(tableName = "expenses")
@@ -241,7 +333,7 @@ data class StockLedgerEntry(
     val medicineName: String,
     val batchId: Long,
     val batchNo: String,
-    val changeType: String, // OPENING, PURCHASE, SALE, RETURN, ADJUSTMENT
+    val changeType: String, // OPENING, PURCHASE, PURCHASE_EDIT_REVERSE, PURCHASE_EDIT_APPLY, PURCHASE_RETURN, PURCHASE_CANCEL, SALE, RETURN, ADJUSTMENT
     val qtyChange: Int,
     val balanceAfter: Int,
     val refNo: String = "",

@@ -20,7 +20,10 @@ data class CartLineRequest(
     val unitPrice: Double,
     val isPieceMode: Boolean = false,
     val pcsPerPack: Int = 1,
-    val doseNote: String = ""
+    val doseNote: String = "",
+    val saleUnit: String = "", // UNIT, STRIP, BOX
+    val stripPacking: String = "",
+    val rateMode: String = "BATCH" // FIXED, BATCH
 )
 
 data class PurchaseLineRequest(
@@ -29,15 +32,30 @@ data class PurchaseLineRequest(
     val batchNo: String,
     val mfgDate: String,
     val expiryDate: String,
-    val qty: Int,
-    val purchasePrice: Double,
+    val qty: Int, // smallest selling units for v2, or boxes when unitMode == "BOX"
+    val purchasePrice: Double, // per-box (legacy) or per-unit when unitsPerBox == 1
     val sellingPrice: Double,
-    val wholesalePrice: Double
+    val wholesalePrice: Double,
+    val unitsPerBox: Int = 1,
+    val mrp: Double = 0.0,
+    val purchaseRatePerUnit: Double = 0.0,
+    val salePricePerUnit: Double = 0.0
+)
+
+data class PurchaseReturnLineRequest(
+    val purchaseItemId: Long,
+    val returnQty: Int, // smallest selling units
+    val returnRatePerUnit: Double
 )
 
 data class SaleReceiptData(
     val sale: Sale,
     val items: List<SaleItem>
+)
+
+data class PurchaseDetailsData(
+    val purchase: Purchase,
+    val items: List<PurchaseItem>
 )
 
 class PharmacyRepository(private val db: PharmacyDatabase) {
@@ -51,6 +69,10 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
     val sales: Flow<List<Sale>> = dao.observeSales()
     val saleItems: Flow<List<SaleItem>> = dao.observeAllSaleItems()
     val purchases: Flow<List<Purchase>> = dao.observePurchases()
+    val purchaseItems: Flow<List<PurchaseItem>> = dao.observeAllPurchaseItems()
+    val purchaseReturns: Flow<List<PurchaseReturn>> = dao.observePurchaseReturns()
+    val purchaseReturnItems: Flow<List<PurchaseReturnItem>> = dao.observeAllPurchaseReturnItems()
+    val purchaseAuditLogs: Flow<List<PurchaseAuditLog>> = dao.observePurchaseAuditLogs()
     val expenses: Flow<List<Expense>> = dao.observeExpenses()
     val payments: Flow<List<PaymentRecord>> = dao.observePayments()
     val stockLedger: Flow<List<StockLedgerEntry>> = dao.observeStockLedger()
@@ -426,14 +448,20 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
                     error("EXPIRED: ${line.medicineName} (Batch ${batch.batchNo}) expired on ${batch.expiryDate}")
                 }
                 val ppp = line.pcsPerPack.coerceAtLeast(1)
+                val mult = saleUnitMultiplier(line.saleUnit, line.isPieceMode, ppp, line.stripPacking)
                 val currentTotalPcs = batch.availableQty * ppp + batch.loosePieces
-                val deductPcs = if (line.isPieceMode) line.qty else line.qty * ppp
+                val deductPcs = line.qty * mult
                 val newTotalPcs = currentTotalPcs - deductPcs
                 if (newTotalPcs < 0 && !(allowNegativeOverride && role.canAllowNegativeStock)) {
-                    val availLabel = if (line.isPieceMode) "$currentTotalPcs pcs" else "${batch.availableQty} packs"
-                    error("Insufficient stock for ${line.medicineName} [${batch.batchNo}] (avail: $availLabel)")
+                    val unitLbl = when (line.saleUnit.uppercase()) {
+                        "UNIT" -> "units"
+                        "STRIP" -> "strips"
+                        "BOX" -> "boxes"
+                        else -> if (line.isPieceMode) "pcs" else "packs"
+                    }
+                    error("Insufficient stock for ${line.medicineName} [${batch.batchNo}] (avail: ${currentTotalPcs / mult} $unitLbl)")
                 }
-                val unitCost = if (line.isPieceMode) batch.purchasePrice / ppp else batch.purchasePrice
+                val unitCost = (batch.purchasePrice / ppp) * mult
                 val lineTotal = line.unitPrice * line.qty
                 val lineCost = unitCost * line.qty
                 subtotal += lineTotal
@@ -539,12 +567,19 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
                     lineProfit = lineTotal - lineCost,
                     isPieceMode = line.isPieceMode,
                     pcsPerPack = ppp,
-                    doseNote = line.doseNote
+                    doseNote = line.doseNote,
+                    saleUnit = line.saleUnit.ifBlank { if (line.isPieceMode) "UNIT" else "BOX" },
+                    rateMode = line.rateMode.ifBlank { "BATCH" }
                 )
                 val sItemId = dao.insertSaleItem(sItem)
                 savedSaleItems.add(sItem.copy(id = sItemId))
 
-                val unitTag = if (line.isPieceMode) "pcs" else "strip/pack"
+                val unitTag = when (line.saleUnit.uppercase()) {
+                    "UNIT" -> "unit"
+                    "STRIP" -> "strip"
+                    "BOX" -> "box"
+                    else -> if (line.isPieceMode) "pcs" else "box"
+                }
                 val courseSuffix = if (line.doseNote.isNotBlank()) " • ${line.doseNote}" else ""
                 dao.insertStockLedger(
                     StockLedgerEntry(
@@ -556,7 +591,7 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
                         qtyChange = -line.qty,
                         balanceAfter = newPacks,
                         refNo = invoiceNo,
-                        reason = (if (newTotalPcs < 0) "Sale override" else "POS Sale ($unitTag)") + courseSuffix,
+                        reason = (if (newTotalPcs < 0) "Sale override" else "POS Sale ($unitTag • ${line.rateMode})") + courseSuffix,
                         createdBy = actor.displayName
                     )
                 )
@@ -619,7 +654,9 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
                     val batch = dao.getBatchById(item.batchId)
                     if (batch != null) {
                         val ppp = item.pcsPerPack.coerceAtLeast(1)
-                        val restorePcs = if (item.isPieceMode) remaining else remaining * ppp
+                        val medStrip = dao.getMedicineById(item.medicineId)?.stripPacking.orEmpty()
+                        val mult = saleUnitMultiplier(item.saleUnit, item.isPieceMode, ppp, medStrip)
+                        val restorePcs = remaining * mult
                         val newTotalPcs = (batch.availableQty * ppp + batch.loosePieces) + restorePcs
                         val newPacks = Math.floorDiv(newTotalPcs, ppp)
                         val newLoose = Math.floorMod(newTotalPcs, ppp)
@@ -685,6 +722,39 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
         }
     }
 
+    private fun purchaseItemToJson(items: List<PurchaseItem>): String {
+        val arr = JSONArray()
+        items.forEach { it ->
+            arr.put(
+                JSONObject().apply {
+                    put("medicineId", it.medicineId)
+                    put("medicineName", it.medicineName)
+                    put("batchNo", it.batchNo)
+                    put("expiryDate", it.expiryDate)
+                    put("qty", it.qty)
+                    put("ratePerUnit", if (it.purchaseRatePerUnit > 0) it.purchaseRatePerUnit else it.purchasePrice)
+                    put("lineTotal", it.lineTotal)
+                    put("returnedQty", it.returnedQty)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun purchaseItemUnits(item: PurchaseItem, medPpp: Int): Int {
+        // Legacy records stored boxes with unitsPerBox > 1; new v2 records store smallest units directly (purchaseRatePerUnit > 0)
+        return if (item.purchaseRatePerUnit > 0.0) {
+            item.qty.coerceAtLeast(0)
+        } else {
+            item.qty.coerceAtLeast(0) * item.unitsPerBox.coerceAtLeast(1)
+        }
+    }
+
+    suspend fun getPurchaseDetails(purchaseId: Long): PurchaseDetailsData? {
+        val p = dao.getPurchaseById(purchaseId) ?: return null
+        return PurchaseDetailsData(p, dao.getPurchaseItems(purchaseId))
+    }
+
     suspend fun recordPurchase(
         actor: UserAccount,
         supplierId: Long,
@@ -692,118 +762,221 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
         paidAmount: Double,
         paymentMethod: String,
         lines: List<PurchaseLineRequest>,
-        note: String
+        note: String,
+        discountAmount: Double = 0.0
+    ): Result<Long> = recordPurchaseDetailed(
+        actor = actor,
+        clientRequestId = UUID.randomUUID().toString(),
+        purchaseDate = System.currentTimeMillis(),
+        supplierId = supplierId,
+        invoiceNo = supplierInvoice,
+        paidAmount = paidAmount,
+        paymentMethod = paymentMethod,
+        lines = lines,
+        note = note,
+        discountAmount = discountAmount
+    )
+
+    suspend fun recordPurchaseDetailed(
+        actor: UserAccount,
+        clientRequestId: String = UUID.randomUUID().toString(),
+        purchaseDate: Long = System.currentTimeMillis(),
+        supplierId: Long,
+        invoiceNo: String,
+        paidAmount: Double,
+        paymentMethod: String,
+        lines: List<PurchaseLineRequest>,
+        note: String,
+        discountAmount: Double = 0.0
     ): Result<Long> = runCatching {
         check(UserRole.fromNameSafe(actor.role).canManagePurchases) { "Permission denied" }
         require(lines.isNotEmpty()) { "Add at least one medicine" }
+        lines.forEach { l ->
+            require(l.qty > 0) { "Quantity must be greater than 0 for ${l.medicineName}" }
+            val rate = if (l.purchaseRatePerUnit > 0) l.purchaseRatePerUnit else l.purchasePrice
+            require(rate >= 0.0) { "Purchase rate cannot be negative for ${l.medicineName}" }
+            require(l.batchNo.isNotBlank()) { "Batch number is required for ${l.medicineName}" }
+            require(l.expiryDate.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) { "Expiry must be YYYY-MM-DD for ${l.medicineName}" }
+        }
 
         db.withTransaction {
-            val supplier = dao.getSupplierById(supplierId) ?: error("Supplier not found")
-            val total = lines.sumOf { it.purchasePrice * it.qty }
+            // Idempotency guard against duplicate submissions on retry
+            val existingByReq = dao.getPurchaseByRequestId(clientRequestId)
+            if (existingByReq != null) return@withTransaction existingByReq.id
+
+            val poNo = invoiceNo.trim().ifBlank { "PO-${1001 + dao.countPurchases()}" }
+            if (dao.getPurchaseByInvoiceNo(poNo) != null) {
+                error("Duplicate invoice number: $poNo")
+            }
+
+            val supplier = if (supplierId > 0L) dao.getSupplierById(supplierId) else null
+            val supplierName = supplier?.name ?: "Direct Purchase"
+
+            val computedLines = lines.map { l ->
+                val med = dao.getMedicineById(l.medicineId)
+                val ppp = (med?.effectiveUnitsPerBox() ?: l.unitsPerBox).coerceAtLeast(1)
+                val unitRate = if (l.purchaseRatePerUnit > 0.0) l.purchaseRatePerUnit else (l.purchasePrice / l.unitsPerBox.coerceAtLeast(1))
+                val unitSale = if (l.salePricePerUnit > 0.0) l.salePricePerUnit else (l.sellingPrice / l.unitsPerBox.coerceAtLeast(1))
+                val qtyUnits = if (l.purchaseRatePerUnit > 0.0) l.qty else (l.qty * l.unitsPerBox.coerceAtLeast(1))
+                val lineTotal = unitRate * qtyUnits
+                Triple(l, ppp, Triple(qtyUnits, unitRate, unitSale) to lineTotal)
+            }
+
+            val grossTotal = computedLines.sumOf { it.third.second }
+            val cleanDiscount = discountAmount.coerceIn(0.0, grossTotal)
+            val total = (grossTotal - cleanDiscount).coerceAtLeast(0.0)
             val cleanPaid = paidAmount.coerceIn(0.0, total)
             val due = (total - cleanPaid).coerceAtLeast(0.0)
-            val poNo = supplierInvoice.trim().ifBlank { "PO-${1001 + dao.countPurchases()}" }
+            val totalUnits = computedLines.sumOf { it.third.first.first }
+            val now = System.currentTimeMillis()
 
             val purchaseId = dao.insertPurchase(
                 Purchase(
                     invoiceNo = poNo,
-                    supplierId = supplierId,
-                    supplierName = supplier.name,
+                    supplierId = supplier?.id ?: 0L,
+                    supplierName = supplierName,
                     totalAmount = total,
                     paidAmount = cleanPaid,
                     dueAmount = due,
                     paymentMethod = paymentMethod,
                     note = note.trim(),
-                    createdBy = actor.displayName
+                    discountAmount = cleanDiscount,
+                    status = "COMPLETED",
+                    createdBy = actor.displayName,
+                    purchaseDate = purchaseDate,
+                    clientRequestId = clientRequestId,
+                    totalQuantity = totalUnits,
+                    updatedAt = now,
+                    updatedBy = actor.displayName
                 )
             )
 
-            lines.forEach { line ->
-                dao.insertPurchaseItem(
-                    PurchaseItem(
-                        purchaseId = purchaseId,
-                        medicineId = line.medicineId,
-                        medicineName = line.medicineName,
-                        batchNo = line.batchNo.trim(),
-                        mfgDate = line.mfgDate.trim(),
-                        expiryDate = line.expiryDate.trim(),
-                        qty = line.qty,
-                        purchasePrice = line.purchasePrice,
-                        sellingPrice = line.sellingPrice,
-                        wholesalePrice = line.wholesalePrice,
-                        lineTotal = line.purchasePrice * line.qty
-                    )
-                )
+            val savedItems = mutableListOf<PurchaseItem>()
+            computedLines.forEach { (line, ppp, calc) ->
+                val (qtyUnits, unitRate, unitSale) = calc.first
+                val lineTotal = calc.second
+                val cleanBatchNo = line.batchNo.trim()
+                val cleanExp = line.expiryDate.trim()
+                val boxBuy = unitRate * ppp
+                val boxSell = if (unitSale > 0.0) unitSale * ppp else 0.0
 
+                // Batch rule: same medicine + same batchNo + matching expiry updates existing batch; otherwise create new batch
                 val existingBatch = dao.getBatchesForMedicine(line.medicineId)
-                    .firstOrNull { it.batchNo.equals(line.batchNo.trim(), ignoreCase = true) }
+                    .firstOrNull {
+                        it.batchNo.equals(cleanBatchNo, ignoreCase = true) && it.expiryDate == cleanExp
+                    }
 
-                val (batchId, balanceAfter) = if (existingBatch != null) {
-                    val newQty = existingBatch.availableQty + line.qty
+                val (batchId, balanceUnitsAfter) = if (existingBatch != null) {
+                    val curUnits = existingBatch.availableQty * ppp + existingBatch.loosePieces
+                    val newTotalUnits = curUnits + qtyUnits
+                    val newPacks = Math.floorDiv(newTotalUnits, ppp)
+                    val newLoose = Math.floorMod(newTotalUnits, ppp)
                     dao.updateBatch(
                         existingBatch.copy(
-                            availableQty = newQty,
-                            purchasePrice = line.purchasePrice,
-                            sellingPrice = line.sellingPrice,
-                            wholesalePrice = line.wholesalePrice
+                            availableQty = newPacks,
+                            loosePieces = newLoose,
+                            purchasePrice = boxBuy,
+                            sellingPrice = if (boxSell > 0.0) boxSell else existingBatch.sellingPrice,
+                            mrp = if (boxSell > 0.0) boxSell else existingBatch.mrp
                         )
                     )
-                    existingBatch.id to newQty
+                    existingBatch.id to newTotalUnits
                 } else {
+                    val newPacks = Math.floorDiv(qtyUnits, ppp)
+                    val newLoose = Math.floorMod(qtyUnits, ppp)
                     val id = dao.insertBatch(
                         MedicineBatch(
                             medicineId = line.medicineId,
-                            batchNo = line.batchNo.trim(),
-                            mfgDate = line.mfgDate.trim(),
-                            expiryDate = line.expiryDate.trim(),
-                            purchasePrice = line.purchasePrice,
-                            sellingPrice = line.sellingPrice,
-                            wholesalePrice = line.wholesalePrice,
-                            availableQty = line.qty,
-                            initialQty = line.qty,
-                            supplierId = supplierId
+                            batchNo = cleanBatchNo,
+                            mfgDate = line.mfgDate.trim().ifBlank { formatIsoDate(purchaseDate) },
+                            expiryDate = cleanExp,
+                            purchasePrice = boxBuy,
+                            sellingPrice = if (boxSell > 0.0) boxSell else (dao.getMedicineById(line.medicineId)?.effectiveFixedUnitRate() ?: 0.0) * ppp,
+                            wholesalePrice = if (boxSell > 0.0) boxSell else 0.0,
+                            availableQty = newPacks,
+                            loosePieces = newLoose,
+                            initialQty = newPacks,
+                            supplierId = supplier?.id,
+                            mrp = boxSell
                         )
                     )
-                    id to line.qty
+                    id to qtyUnits
                 }
+
+                val pItem = PurchaseItem(
+                    purchaseId = purchaseId,
+                    medicineId = line.medicineId,
+                    medicineName = line.medicineName,
+                    batchNo = cleanBatchNo,
+                    mfgDate = line.mfgDate.trim().ifBlank { formatIsoDate(purchaseDate) },
+                    expiryDate = cleanExp,
+                    qty = qtyUnits,
+                    purchasePrice = boxBuy,
+                    sellingPrice = boxSell,
+                    wholesalePrice = boxSell,
+                    lineTotal = lineTotal,
+                    unitsPerBox = 1,
+                    mrp = boxSell,
+                    returnedQty = 0,
+                    batchId = batchId,
+                    purchaseRatePerUnit = unitRate,
+                    salePricePerUnit = unitSale
+                )
+                dao.insertPurchaseItem(pItem)
+                savedItems.add(pItem)
 
                 dao.insertStockLedger(
                     StockLedgerEntry(
                         medicineId = line.medicineId,
                         medicineName = line.medicineName,
                         batchId = batchId,
-                        batchNo = line.batchNo.trim(),
+                        batchNo = cleanBatchNo,
                         changeType = "PURCHASE",
-                        qtyChange = line.qty,
-                        balanceAfter = balanceAfter,
+                        qtyChange = qtyUnits,
+                        balanceAfter = balanceUnitsAfter,
                         refNo = poNo,
-                        reason = "Purchase from ${supplier.name}",
+                        reason = "Purchase $qtyUnits units @ ৳${"%.2f".format(unitRate)} ($supplierName)",
                         createdBy = actor.displayName
                     )
                 )
             }
 
-            dao.updateSupplier(
-                supplier.copy(
-                    payableBalance = supplier.payableBalance + due,
-                    totalSupplied = supplier.totalSupplied + total
+            if (supplier != null) {
+                dao.updateSupplier(
+                    supplier.copy(
+                        payableBalance = supplier.payableBalance + due,
+                        totalSupplied = supplier.totalSupplied + total
+                    )
                 )
-            )
+            }
 
             if (cleanPaid > 0.009) {
                 dao.insertPayment(
                     PaymentRecord(
                         direction = "OUT",
                         partyType = "PURCHASE",
-                        partyId = supplierId,
-                        partyName = supplier.name,
+                        partyId = supplier?.id,
+                        partyName = supplierName,
                         refNo = poNo,
                         amount = cleanPaid,
                         method = paymentMethod,
-                        createdBy = actor.displayName
+                        createdBy = actor.displayName,
+                        paymentDate = purchaseDate
                     )
                 )
             }
+
+            dao.insertPurchaseAuditLog(
+                PurchaseAuditLog(
+                    purchaseId = purchaseId,
+                    invoiceNo = poNo,
+                    action = "CREATE",
+                    oldData = "",
+                    newData = purchaseItemToJson(savedItems),
+                    createdAt = now,
+                    createdBy = actor.displayName
+                )
+            )
 
             dao.insertAuditLog(
                 AuditLog(
@@ -811,10 +984,524 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
                     actorRole = actor.role,
                     action = "PURCHASE",
                     entityType = "PURCHASE",
-                    details = "$poNo from ${supplier.name} total=${"%.2f".format(total)} due=${"%.2f".format(due)}"
+                    details = "$poNo ($supplierName) units=$totalUnits total=৳${"%.2f".format(total)}"
                 )
             )
             purchaseId
+        }
+    }
+
+    suspend fun editPurchaseInvoice(
+        actor: UserAccount,
+        purchaseId: Long,
+        newDate: Long,
+        newInvoiceNo: String,
+        newSupplierId: Long,
+        newPaidAmount: Double,
+        newPaymentMethod: String,
+        newLines: List<PurchaseLineRequest>,
+        newNote: String,
+        newDiscountAmount: Double = 0.0
+    ): Result<Unit> = runCatching {
+        check(UserRole.fromNameSafe(actor.role).canManagePurchases) { "Permission denied" }
+        require(newLines.isNotEmpty()) { "Invoice must contain at least one product" }
+        val cleanPoNo = newInvoiceNo.trim()
+        require(cleanPoNo.isNotBlank()) { "Invoice number is required" }
+
+        db.withTransaction {
+            val original = dao.getPurchaseById(purchaseId) ?: error("Purchase invoice not found")
+            if (original.status == "CANCELLED") error("Cancelled invoice cannot be edited")
+            if (original.status == "RETURNED") error("Fully returned invoice cannot be edited")
+
+            val dup = dao.getPurchaseByInvoiceNo(cleanPoNo)
+            if (dup != null && dup.id != purchaseId) {
+                error("Invoice number $cleanPoNo is already used")
+            }
+
+            val oldItems = dao.getPurchaseItems(purchaseId)
+            val oldJson = purchaseItemToJson(oldItems)
+            val now = System.currentTimeMillis()
+
+            // Step 1: Reverse previous stock contributions safely (fail if already sold past reversal)
+            oldItems.forEach { oldItem ->
+                val med = dao.getMedicineById(oldItem.medicineId)
+                val ppp = (med?.effectiveUnitsPerBox() ?: oldItem.unitsPerBox).coerceAtLeast(1)
+                val remainingUnits = (purchaseItemUnits(oldItem, ppp) - oldItem.returnedQty).coerceAtLeast(0)
+                if (remainingUnits <= 0) return@forEach
+                val batch = (if (oldItem.batchId > 0L) dao.getBatchById(oldItem.batchId) else null)
+                    ?: dao.getBatchesForMedicine(oldItem.medicineId)
+                        .firstOrNull { it.batchNo.equals(oldItem.batchNo, ignoreCase = true) && it.expiryDate == oldItem.expiryDate }
+                    ?: dao.getBatchesForMedicine(oldItem.medicineId)
+                        .firstOrNull { it.batchNo.equals(oldItem.batchNo, ignoreCase = true) }
+                if (batch != null) {
+                    val curUnits = batch.availableQty * ppp + batch.loosePieces
+                    val afterRev = curUnits - remainingUnits
+                    if (afterRev < 0) {
+                        error("Cannot edit: ${oldItem.medicineName} [${oldItem.batchNo}] already has units sold (${remainingUnits - curUnits} short)")
+                    }
+                    dao.updateBatchStock(batch.id, Math.floorDiv(afterRev, ppp), Math.floorMod(afterRev, ppp))
+                    dao.insertStockLedger(
+                        StockLedgerEntry(
+                            medicineId = oldItem.medicineId,
+                            medicineName = oldItem.medicineName,
+                            batchId = batch.id,
+                            batchNo = batch.batchNo,
+                            changeType = "PURCHASE_EDIT_REVERSE",
+                            qtyChange = -remainingUnits,
+                            balanceAfter = afterRev,
+                            refNo = cleanPoNo,
+                            reason = "Reversed for purchase edit",
+                            createdBy = actor.displayName
+                        )
+                    )
+                }
+            }
+
+            // Step 2: Apply updated line items
+            dao.deletePurchaseItemsForPurchase(purchaseId)
+            val newSavedItems = mutableListOf<PurchaseItem>()
+            var grossTotal = 0.0
+            var totalUnits = 0
+
+            newLines.forEach { line ->
+                require(line.qty > 0) { "Quantity must be positive for ${line.medicineName}" }
+                require(line.batchNo.isNotBlank()) { "Batch number required for ${line.medicineName}" }
+                require(line.expiryDate.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) { "Expiry must be YYYY-MM-DD" }
+
+                val med = dao.getMedicineById(line.medicineId)
+                val ppp = (med?.effectiveUnitsPerBox() ?: line.unitsPerBox).coerceAtLeast(1)
+                val unitRate = if (line.purchaseRatePerUnit > 0.0) line.purchaseRatePerUnit else (line.purchasePrice / line.unitsPerBox.coerceAtLeast(1))
+                val unitSale = if (line.salePricePerUnit > 0.0) line.salePricePerUnit else (line.sellingPrice / line.unitsPerBox.coerceAtLeast(1))
+                val qtyUnits = if (line.purchaseRatePerUnit > 0.0) line.qty else (line.qty * line.unitsPerBox.coerceAtLeast(1))
+                val lineTotal = unitRate * qtyUnits
+                grossTotal += lineTotal
+                totalUnits += qtyUnits
+
+                val cleanBatch = line.batchNo.trim()
+                val cleanExp = line.expiryDate.trim()
+                val boxBuy = unitRate * ppp
+                val boxSell = unitSale * ppp
+
+                val existingBatch = dao.getBatchesForMedicine(line.medicineId)
+                    .firstOrNull { it.batchNo.equals(cleanBatch, ignoreCase = true) && it.expiryDate == cleanExp }
+
+                val (batchId, balanceAfter) = if (existingBatch != null) {
+                    val curUnits = existingBatch.availableQty * ppp + existingBatch.loosePieces
+                    val afterApply = curUnits + qtyUnits
+                    dao.updateBatch(
+                        existingBatch.copy(
+                            availableQty = Math.floorDiv(afterApply, ppp),
+                            loosePieces = Math.floorMod(afterApply, ppp),
+                            purchasePrice = boxBuy,
+                            sellingPrice = if (boxSell > 0.0) boxSell else existingBatch.sellingPrice,
+                            mrp = if (boxSell > 0.0) boxSell else existingBatch.mrp
+                        )
+                    )
+                    existingBatch.id to afterApply
+                } else {
+                    val id = dao.insertBatch(
+                        MedicineBatch(
+                            medicineId = line.medicineId,
+                            batchNo = cleanBatch,
+                            mfgDate = formatIsoDate(newDate),
+                            expiryDate = cleanExp,
+                            purchasePrice = boxBuy,
+                            sellingPrice = boxSell,
+                            wholesalePrice = boxSell,
+                            availableQty = Math.floorDiv(qtyUnits, ppp),
+                            loosePieces = Math.floorMod(qtyUnits, ppp),
+                            initialQty = Math.floorDiv(qtyUnits, ppp),
+                            supplierId = newSupplierId.takeIf { it > 0L },
+                            mrp = boxSell
+                        )
+                    )
+                    id to qtyUnits
+                }
+
+                val item = PurchaseItem(
+                    purchaseId = purchaseId,
+                    medicineId = line.medicineId,
+                    medicineName = line.medicineName,
+                    batchNo = cleanBatch,
+                    mfgDate = formatIsoDate(newDate),
+                    expiryDate = cleanExp,
+                    qty = qtyUnits,
+                    purchasePrice = boxBuy,
+                    sellingPrice = boxSell,
+                    wholesalePrice = boxSell,
+                    lineTotal = lineTotal,
+                    unitsPerBox = 1,
+                    mrp = boxSell,
+                    returnedQty = 0,
+                    batchId = batchId,
+                    purchaseRatePerUnit = unitRate,
+                    salePricePerUnit = unitSale
+                )
+                dao.insertPurchaseItem(item)
+                newSavedItems.add(item)
+
+                dao.insertStockLedger(
+                    StockLedgerEntry(
+                        medicineId = line.medicineId,
+                        medicineName = line.medicineName,
+                        batchId = batchId,
+                        batchNo = cleanBatch,
+                        changeType = "PURCHASE_EDIT_APPLY",
+                        qtyChange = qtyUnits,
+                        balanceAfter = balanceAfter,
+                        refNo = cleanPoNo,
+                        reason = "Updated purchase invoice",
+                        createdBy = actor.displayName
+                    )
+                )
+            }
+
+            val cleanDiscount = newDiscountAmount.coerceIn(0.0, grossTotal)
+            val newTotal = (grossTotal - cleanDiscount).coerceAtLeast(0.0)
+            val cleanPaid = newPaidAmount.coerceIn(0.0, newTotal)
+            val newDue = (newTotal - cleanPaid).coerceAtLeast(0.0)
+
+            val oldSup = if (original.supplierId > 0L) dao.getSupplierById(original.supplierId) else null
+            val newSup = if (newSupplierId > 0L) dao.getSupplierById(newSupplierId) else null
+            if (oldSup != null) {
+                dao.updateSupplier(
+                    oldSup.copy(
+                        payableBalance = (oldSup.payableBalance - original.dueAmount).coerceAtLeast(0.0),
+                        totalSupplied = (oldSup.totalSupplied - original.totalAmount).coerceAtLeast(0.0)
+                    )
+                )
+            }
+            if (newSup != null) {
+                val base = if (newSup.id == oldSup?.id) dao.getSupplierById(newSup.id) ?: newSup else newSup
+                dao.updateSupplier(
+                    base.copy(
+                        payableBalance = base.payableBalance + newDue,
+                        totalSupplied = base.totalSupplied + newTotal
+                    )
+                )
+            }
+
+            dao.updatePurchase(
+                original.copy(
+                    invoiceNo = cleanPoNo,
+                    supplierId = newSup?.id ?: 0L,
+                    supplierName = newSup?.name ?: "Direct Purchase",
+                    totalAmount = newTotal,
+                    paidAmount = cleanPaid,
+                    dueAmount = newDue,
+                    paymentMethod = newPaymentMethod,
+                    note = newNote.trim(),
+                    discountAmount = cleanDiscount,
+                    purchaseDate = newDate,
+                    totalQuantity = totalUnits,
+                    updatedAt = now,
+                    updatedBy = actor.displayName
+                )
+            )
+
+            dao.insertPurchaseAuditLog(
+                PurchaseAuditLog(
+                    purchaseId = purchaseId,
+                    invoiceNo = cleanPoNo,
+                    action = "EDIT",
+                    oldData = oldJson,
+                    newData = purchaseItemToJson(newSavedItems),
+                    createdAt = now,
+                    createdBy = actor.displayName
+                )
+            )
+            dao.insertAuditLog(
+                AuditLog(
+                    actorName = actor.displayName,
+                    actorRole = actor.role,
+                    action = "PURCHASE_EDIT",
+                    entityType = "PURCHASE",
+                    details = "Edited $cleanPoNo total=৳${"%.2f".format(newTotal)} units=$totalUnits"
+                )
+            )
+        }
+    }
+
+    suspend fun cancelPurchaseInvoice(
+        actor: UserAccount,
+        purchaseId: Long,
+        reason: String
+    ): Result<Unit> = runCatching {
+        check(UserRole.fromNameSafe(actor.role).canManagePurchases) { "Permission denied" }
+        db.withTransaction {
+            val purchase = dao.getPurchaseById(purchaseId) ?: error("Purchase not found")
+            if (purchase.status == "CANCELLED") error("Invoice already cancelled")
+            val items = dao.getPurchaseItems(purchaseId)
+            val oldJson = purchaseItemToJson(items)
+            val now = System.currentTimeMillis()
+
+            items.forEach { item ->
+                val med = dao.getMedicineById(item.medicineId)
+                val ppp = (med?.effectiveUnitsPerBox() ?: item.unitsPerBox).coerceAtLeast(1)
+                val remUnits = (purchaseItemUnits(item, ppp) - item.returnedQty).coerceAtLeast(0)
+                if (remUnits <= 0) return@forEach
+                val batch = (if (item.batchId > 0L) dao.getBatchById(item.batchId) else null)
+                    ?: dao.getBatchesForMedicine(item.medicineId)
+                        .firstOrNull { it.batchNo.equals(item.batchNo, ignoreCase = true) }
+                    ?: return@forEach
+                val curUnits = batch.availableQty * ppp + batch.loosePieces
+                val afterUnits = curUnits - remUnits
+                if (afterUnits < 0) {
+                    error("Cannot cancel: ${item.medicineName} [${item.batchNo}] already sold past remaining stock")
+                }
+                dao.updateBatchStock(batch.id, Math.floorDiv(afterUnits, ppp), Math.floorMod(afterUnits, ppp))
+                dao.insertStockLedger(
+                    StockLedgerEntry(
+                        medicineId = item.medicineId,
+                        medicineName = item.medicineName,
+                        batchId = batch.id,
+                        batchNo = batch.batchNo,
+                        changeType = "PURCHASE_CANCEL",
+                        qtyChange = -remUnits,
+                        balanceAfter = afterUnits,
+                        refNo = purchase.invoiceNo,
+                        reason = reason.ifBlank { "Purchase invoice cancelled" },
+                        createdBy = actor.displayName
+                    )
+                )
+            }
+
+            if (purchase.supplierId > 0L) {
+                val sup = dao.getSupplierById(purchase.supplierId)
+                if (sup != null) {
+                    dao.updateSupplier(
+                        sup.copy(
+                            payableBalance = (sup.payableBalance - purchase.dueAmount).coerceAtLeast(0.0),
+                            totalSupplied = (sup.totalSupplied - purchase.totalAmount).coerceAtLeast(0.0)
+                        )
+                    )
+                }
+            }
+
+            dao.updatePurchase(
+                purchase.copy(
+                    status = "CANCELLED",
+                    dueAmount = 0.0,
+                    updatedAt = now,
+                    updatedBy = actor.displayName
+                )
+            )
+            dao.insertPurchaseAuditLog(
+                PurchaseAuditLog(
+                    purchaseId = purchaseId,
+                    invoiceNo = purchase.invoiceNo,
+                    action = "CANCEL",
+                    oldData = oldJson,
+                    newData = "CANCELLED: ${reason.trim()}",
+                    createdAt = now,
+                    createdBy = actor.displayName
+                )
+            )
+            dao.insertAuditLog(
+                AuditLog(
+                    actorName = actor.displayName,
+                    actorRole = actor.role,
+                    action = "PURCHASE_CANCEL",
+                    entityType = "PURCHASE",
+                    details = "Cancelled ${purchase.invoiceNo}: $reason"
+                )
+            )
+        }
+    }
+
+    suspend fun processPurchaseReturn(
+        actor: UserAccount,
+        purchaseId: Long,
+        reason: String
+    ): Result<Unit> = runCatching {
+        val items = dao.getPurchaseItems(purchaseId)
+        val lines = items.mapNotNull { item ->
+            val rem = item.qty - item.returnedQty
+            if (rem <= 0) null
+            else PurchaseReturnLineRequest(
+                purchaseItemId = item.id,
+                returnQty = rem,
+                returnRatePerUnit = if (item.purchaseRatePerUnit > 0.0) item.purchaseRatePerUnit else item.purchasePrice
+            )
+        }
+        processDetailedPurchaseReturn(
+            actor = actor,
+            originalPurchaseId = purchaseId,
+            returnInvoiceNo = "",
+            returnDate = System.currentTimeMillis(),
+            reason = reason,
+            lines = lines
+        ).getOrThrow()
+    }
+
+    suspend fun processDetailedPurchaseReturn(
+        actor: UserAccount,
+        originalPurchaseId: Long,
+        returnInvoiceNo: String,
+        returnDate: Long,
+        reason: String,
+        lines: List<PurchaseReturnLineRequest>
+    ): Result<Long> = runCatching {
+        check(UserRole.fromNameSafe(actor.role).canManagePurchases) { "Permission denied" }
+        val nonZero = lines.filter { it.returnQty > 0 }
+        require(nonZero.isNotEmpty()) { "Enter at least one return quantity" }
+
+        db.withTransaction {
+            val purchase = dao.getPurchaseById(originalPurchaseId) ?: error("Original purchase invoice not found")
+            if (purchase.status == "CANCELLED") error("Cancelled invoice cannot be returned")
+            if (purchase.status == "RETURNED") error("Invoice is already fully returned")
+
+            val retInv = returnInvoiceNo.trim().ifBlank { "PR-${1001 + dao.countPurchaseReturns()}" }
+            if (dao.getPurchaseReturnByInvoiceNo(retInv) != null) {
+                error("Duplicate return invoice number: $retInv")
+            }
+
+            val allItems = dao.getPurchaseItems(originalPurchaseId)
+            val oldJson = purchaseItemToJson(allItems)
+            val now = System.currentTimeMillis()
+            var totalReturnAmount = 0.0
+            var totalReturnQty = 0
+
+            val validated = nonZero.map { req ->
+                val item = allItems.firstOrNull { it.id == req.purchaseItemId } ?: error("Purchase item not found")
+                val med = dao.getMedicineById(item.medicineId)
+                val ppp = (med?.effectiveUnitsPerBox() ?: item.unitsPerBox).coerceAtLeast(1)
+                val purchasedUnits = purchaseItemUnits(item, ppp)
+                val eligible = (purchasedUnits - item.returnedQty).coerceAtLeast(0)
+                if (req.returnQty > eligible) {
+                    error("Return qty (${req.returnQty}) exceeds available return qty ($eligible) for ${item.medicineName}")
+                }
+                val batch = (if (item.batchId > 0L) dao.getBatchById(item.batchId) else null)
+                    ?: dao.getBatchesForMedicine(item.medicineId)
+                        .firstOrNull { it.batchNo.equals(item.batchNo, ignoreCase = true) }
+                    ?: error("Batch ${item.batchNo} not found for ${item.medicineName}")
+                val curUnits = batch.availableQty * ppp + batch.loosePieces
+                if (req.returnQty > curUnits) {
+                    error("Insufficient batch stock for ${item.medicineName} [${batch.batchNo}] (avail: $curUnits units)")
+                }
+                require(req.returnRatePerUnit >= 0.0) { "Return rate cannot be negative" }
+                val lineTotal = req.returnQty * req.returnRatePerUnit
+                totalReturnAmount += lineTotal
+                totalReturnQty += req.returnQty
+                Triple(req, item, Triple(batch, ppp, curUnits - req.returnQty))
+            }
+
+            val returnId = dao.insertPurchaseReturn(
+                PurchaseReturn(
+                    originalPurchaseId = originalPurchaseId,
+                    originalInvoiceNo = purchase.invoiceNo,
+                    returnInvoiceNo = retInv,
+                    returnDate = returnDate,
+                    returnAmount = totalReturnAmount,
+                    totalQty = totalReturnQty,
+                    reason = reason.trim(),
+                    status = "COMPLETED",
+                    createdAt = now,
+                    createdBy = actor.displayName
+                )
+            )
+
+            validated.forEach { (req, item, calc) ->
+                val (batch, ppp, afterUnits) = calc
+                dao.updateBatchStock(batch.id, Math.floorDiv(afterUnits, ppp), Math.floorMod(afterUnits, ppp))
+                dao.updatePurchaseItem(item.copy(returnedQty = item.returnedQty + req.returnQty))
+                dao.insertPurchaseReturnItem(
+                    PurchaseReturnItem(
+                        returnId = returnId,
+                        purchaseItemId = item.id,
+                        medicineId = item.medicineId,
+                        medicineName = item.medicineName,
+                        batchId = batch.id,
+                        batchNo = batch.batchNo,
+                        quantity = req.returnQty,
+                        returnRate = req.returnRatePerUnit,
+                        lineTotal = req.returnQty * req.returnRatePerUnit
+                    )
+                )
+                dao.insertStockLedger(
+                    StockLedgerEntry(
+                        medicineId = item.medicineId,
+                        medicineName = item.medicineName,
+                        batchId = batch.id,
+                        batchNo = batch.batchNo,
+                        changeType = "PURCHASE_RETURN",
+                        qtyChange = -req.returnQty,
+                        balanceAfter = afterUnits,
+                        refNo = retInv,
+                        reason = reason.ifBlank { "Return against ${purchase.invoiceNo}" },
+                        createdBy = actor.displayName
+                    )
+                )
+            }
+
+            val updatedItems = dao.getPurchaseItems(originalPurchaseId)
+            val allReturned = updatedItems.all { item ->
+                val ppp = (dao.getMedicineById(item.medicineId)?.effectiveUnitsPerBox() ?: item.unitsPerBox).coerceAtLeast(1)
+                item.returnedQty >= purchaseItemUnits(item, ppp)
+            }
+
+            if (purchase.supplierId > 0L) {
+                val sup = dao.getSupplierById(purchase.supplierId)
+                if (sup != null) {
+                    val dueCleared = totalReturnAmount.coerceAtMost(purchase.dueAmount)
+                    dao.updateSupplier(
+                        sup.copy(
+                            payableBalance = (sup.payableBalance - dueCleared).coerceAtLeast(0.0),
+                            totalSupplied = (sup.totalSupplied - totalReturnAmount).coerceAtLeast(0.0)
+                        )
+                    )
+                }
+            }
+
+            val dueCleared = totalReturnAmount.coerceAtMost(purchase.dueAmount)
+            val cashRefund = (totalReturnAmount - dueCleared).coerceAtLeast(0.0)
+            if (cashRefund > 0.009) {
+                dao.insertPayment(
+                    PaymentRecord(
+                        direction = "IN",
+                        partyType = "SUPPLIER",
+                        partyId = purchase.supplierId.takeIf { it > 0L },
+                        partyName = purchase.supplierName,
+                        refNo = retInv,
+                        amount = cashRefund,
+                        method = purchase.paymentMethod,
+                        note = reason.ifBlank { "Purchase return refund ($retInv)" },
+                        createdBy = actor.displayName,
+                        paymentDate = returnDate
+                    )
+                )
+            }
+
+            dao.updatePurchase(
+                purchase.copy(
+                    status = if (allReturned) "RETURNED" else "PARTIAL_RETURN",
+                    dueAmount = (purchase.dueAmount - dueCleared).coerceAtLeast(0.0),
+                    updatedAt = now,
+                    updatedBy = actor.displayName
+                )
+            )
+
+            dao.insertPurchaseAuditLog(
+                PurchaseAuditLog(
+                    purchaseId = originalPurchaseId,
+                    invoiceNo = purchase.invoiceNo,
+                    action = "RETURN",
+                    oldData = oldJson,
+                    newData = "Return $retInv • Qty=$totalReturnQty • Amount=৳${"%.2f".format(totalReturnAmount)}",
+                    createdAt = now,
+                    createdBy = actor.displayName
+                )
+            )
+            dao.insertAuditLog(
+                AuditLog(
+                    actorName = actor.displayName,
+                    actorRole = actor.role,
+                    action = "PURCHASE_RETURN",
+                    entityType = "PURCHASE",
+                    details = "$retInv against ${purchase.invoiceNo} Qty=$totalReturnQty Amount=৳${"%.2f".format(totalReturnAmount)}"
+                )
+            )
+            returnId
         }
     }
 

@@ -42,9 +42,22 @@ public class Medicine
     public int MinStockAlert { get; set; } = 15;
     public double VatPercent { get; set; }
     public string RackNo { get; set; } = "";
+    public string BoxPacking { get; set; } = "";
+    public int UnitsPerBox { get; set; } = 10;
+    public string StripPacking { get; set; } = "";
+    public double FixedSaleRate { get; set; }
+    public string Status { get; set; } = "ACTIVE"; // ACTIVE, INACTIVE
     public long CreatedAt { get; set; }
 
-    public int PcsPerPack => PharmacyHelpers.ParsePcsPerPack(UnitLabel);
+    public int PcsPerPack => UnitsPerBox > 0 ? UnitsPerBox : PharmacyHelpers.ParsePcsPerPack(UnitLabel);
+    public int StripSize => PharmacyHelpers.ParseStripSize(StripPacking);
+    public bool IsActive => !Status.Equals("INACTIVE", StringComparison.OrdinalIgnoreCase);
+    public double EffectiveFixedUnitRate(double fallbackBatchBoxPrice = 0)
+    {
+        if (FixedSaleRate > 0) return FixedSaleRate;
+        var upb = Math.Max(1, PcsPerPack);
+        return fallbackBatchBoxPrice > 0 ? fallbackBatchBoxPrice / upb : 0;
+    }
     public override string ToString() => $"{BrandName} ({Strength})";
 }
 
@@ -62,6 +75,7 @@ public class MedicineBatch
     public int LoosePieces { get; set; }
     public int InitialQty { get; set; }
     public long? SupplierId { get; set; }
+    public double Mrp { get; set; }
     public long CreatedAt { get; set; }
 
     public bool IsExpired => PharmacyHelpers.IsExpired(ExpiryDate);
@@ -72,8 +86,8 @@ public class MedicineBatch
     public string FormatStock(int pcsPerPack) => PharmacyHelpers.FormatStockSummary(AvailableQty, LoosePieces, pcsPerPack);
     public double PerUnitBuyPrice => DisplayPcsPerPack > 1 ? PurchasePrice / DisplayPcsPerPack : PurchasePrice;
     public double PerUnitSellPrice => DisplayPcsPerPack > 1 ? SellingPrice / DisplayPcsPerPack : SellingPrice;
-    public string UnitBuyDisplay => DisplayPcsPerPack > 1 ? $"Tk {PerUnitBuyPrice:0.00}/pc" : $"Tk {PurchasePrice:0.00}";
-    public string UnitSellDisplay => DisplayPcsPerPack > 1 ? $"Tk {PerUnitSellPrice:0.00}/pc" : $"Tk {SellingPrice:0.00}";
+    public string UnitBuyDisplay => DisplayPcsPerPack > 1 ? $"Tk {PerUnitBuyPrice:0.00}/u" : $"Tk {PurchasePrice:0.00}";
+    public string UnitSellDisplay => DisplayPcsPerPack > 1 ? $"Tk {PerUnitSellPrice:0.00}/u" : $"Tk {SellingPrice:0.00}";
 }
 
 public class MedicineWithStock
@@ -90,7 +104,13 @@ public class MedicineWithStock
     public string Barcode => Medicine.Barcode;
     public string UnitLabel => Medicine.UnitLabel;
     public string RackNo => Medicine.RackNo;
+    public string BoxPacking => string.IsNullOrWhiteSpace(Medicine.BoxPacking) ? Medicine.UnitLabel : Medicine.BoxPacking;
+    public int UnitsPerBox => Medicine.PcsPerPack;
+    public string StripPacking => Medicine.StripPacking;
     public int PcsPerPack => Medicine.PcsPerPack;
+    public string MedStatus => Medicine.Status;
+    public bool IsActive => Medicine.IsActive;
+    public double FixedSaleRate => Medicine.FixedSaleRate;
 
     public int TotalAvailablePacks => Batches.Where(b => !b.IsExpired).Sum(b => b.AvailableQty);
     public int TotalLoosePieces => Batches.Where(b => !b.IsExpired).Sum(b => b.LoosePieces);
@@ -107,8 +127,10 @@ public class MedicineWithStock
         .OrderBy(b => b.ExpiryDate).FirstOrDefault()?.PurchasePrice ?? Batches.FirstOrDefault()?.PurchasePrice ?? 0;
 
     public double PerUnitSellPrice => PcsPerPack > 1 ? DefaultSellPrice / PcsPerPack : DefaultSellPrice;
+    public double EffectiveFixedUnitPrice => Medicine.EffectiveFixedUnitRate(DefaultSellPrice);
     public double PerUnitBuyPrice => PcsPerPack > 1 ? DefaultBuyPrice / PcsPerPack : DefaultBuyPrice;
-    public string UnitRateDisplay => PcsPerPack > 1 ? $"Tk {PerUnitSellPrice:0.00}/pc" : $"Tk {DefaultSellPrice:0.00}";
+    public string UnitRateDisplay => PcsPerPack > 1 ? $"Tk {PerUnitSellPrice:0.00}/u" : $"Tk {DefaultSellPrice:0.00}";
+    public string FixedRateDisplay => EffectiveFixedUnitPrice > 0 ? $"Tk {EffectiveFixedUnitPrice:0.00}/u" : "-";
     public string BoxPriceDisplay => $"Tk {DefaultSellPrice:0.00}";
 
     public bool IsLowStock => TotalAvailablePacks < Medicine.MinStockAlert;
@@ -197,6 +219,8 @@ public class SaleItem
     public bool IsPieceMode { get; set; }
     public int PcsPerPack { get; set; } = 1;
     public string DoseNote { get; set; } = "";
+    public string SaleUnit { get; set; } = ""; // UNIT, STRIP, BOX
+    public string RateMode { get; set; } = "BATCH"; // FIXED, BATCH
 }
 
 public class SaleReceiptData
@@ -213,11 +237,32 @@ public class CartItem
     public bool IsPieceMode { get; set; }
     public int PcsPerPack { get; set; } = 1;
     public string DoseNote { get; set; } = "";
+    public string SaleUnit { get; set; } = "UNIT"; // UNIT, STRIP, BOX
+    public string RateMode { get; set; } = "BATCH"; // FIXED, BATCH
+    public double CustomUnitPrice { get; set; }
 
-    public string CartKey => $"{Batch.Id}_{(IsPieceMode ? "PC" : "PK")}";
-    public string DisplayName => $"{Medicine.BrandName} ({Batch.BatchNo})";
-    public string UnitTag => IsPieceMode ? "pcs" : "strip";
-    public double UnitPrice => IsPieceMode ? Batch.SellingPrice / Math.Max(1, PcsPerPack) : Batch.SellingPrice;
+    public int UnitMultiplier => PharmacyHelpers.SaleUnitMultiplier(SaleUnit, IsPieceMode, PcsPerPack, Medicine.StripPacking);
+    public string CartKey => $"{Batch.Id}_{SaleUnit}_{RateMode}";
+    public string DisplayName => $"{Medicine.BrandName} ({Batch.BatchNo}) [{RateMode}]";
+    public string UnitTag => SaleUnit.ToUpperInvariant() switch
+    {
+        "UNIT" => "unit",
+        "STRIP" => "strip",
+        "BOX" => "box",
+        _ => IsPieceMode ? "pc" : "box"
+    };
+    public double UnitPrice
+    {
+        get
+        {
+            if (CustomUnitPrice > 0) return CustomUnitPrice;
+            var upb = Math.Max(1, PcsPerPack);
+            var basePerUnit = RateMode.Equals("FIXED", StringComparison.OrdinalIgnoreCase) && Medicine.FixedSaleRate > 0
+                ? Medicine.FixedSaleRate
+                : Batch.SellingPrice / upb;
+            return basePerUnit * UnitMultiplier;
+        }
+    }
     public double LineTotal => UnitPrice * Qty;
     public string QtyDisplay => string.IsNullOrWhiteSpace(DoseNote) ? $"{Qty} {UnitTag}" : $"{Qty} {UnitTag} ({DoseNote})";
 }
@@ -233,6 +278,8 @@ public class Purchase
     public double DueAmount { get; set; }
     public string PaymentMethod { get; set; } = "CASH";
     public string Note { get; set; } = "";
+    public double DiscountAmount { get; set; }
+    public string Status { get; set; } = "COMPLETED";
     public string CreatedBy { get; set; } = "";
     public long PurchaseDate { get; set; }
 
@@ -342,10 +389,28 @@ public static class PharmacyHelpers
         return 1;
     }
 
+    public static int ParseStripSize(string stripPacking)
+    {
+        var match = Regex.Match(stripPacking ?? "", @"(\d+)");
+        return match.Success && int.TryParse(match.Groups[1].Value, out var n) && n > 0 ? n : 0;
+    }
+
+    public static int SaleUnitMultiplier(string saleUnit, bool isPieceMode, int unitsPerBox, string stripPacking)
+    {
+        var upb = Math.Max(1, unitsPerBox);
+        return (saleUnit ?? "").ToUpperInvariant() switch
+        {
+            "UNIT" => 1,
+            "STRIP" => ParseStripSize(stripPacking) > 0 ? ParseStripSize(stripPacking) : Math.Min(10, upb),
+            "BOX" => upb,
+            _ => isPieceMode ? 1 : upb
+        };
+    }
+
     public static string FormatStockSummary(int packs, int loose, int pcsPerPack)
     {
         if (pcsPerPack <= 1 || loose == 0) return packs.ToString();
-        return $"{packs}s + {loose}p";
+        return $"{packs}b + {loose}u";
     }
 
     public static bool IsExpired(string isoDate)

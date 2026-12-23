@@ -28,16 +28,31 @@
                 <TextBlock Text="Batch (Expiry blocked automatically)" FontWeight="SemiBold" Margin="0,0,0,6"/>
                 <ComboBox x:Name="CmbBatch" Style="{StaticResource ModernComboBox}" Height="36" Margin="0,0,0,14" SelectionChanged="CmbBatch_SelectionChanged"/>
 
-                <!-- Piece vs Strip Mode -->
-                <TextBlock Text="Unit Mode (পিস / পাতা)" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                <Grid Margin="0,0,0,14">
+                <!-- Rate Mode Selector -->
+                <TextBlock Text="Rate Mode (দরের ধরন)" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <Grid Margin="0,0,0,12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="10"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <Button x:Name="BtnPieceMode" Grid.Column="0" Content="Piece (পিস)" Style="{StaticResource PrimaryButton}" Click="BtnPieceMode_Click"/>
-                    <Button x:Name="BtnPackMode" Grid.Column="2" Content="Strip / Pack (পাতা)" Style="{StaticResource OutlineButton}" Click="BtnPackMode_Click"/>
+                    <Button x:Name="BtnRateFixed" Grid.Column="0" Content="Fixed Rate" Style="{StaticResource PrimaryButton}" Click="BtnRateFixed_Click"/>
+                    <Button x:Name="BtnRateBatch" Grid.Column="2" Content="Batch Wise" Style="{StaticResource OutlineButton}" Click="BtnRateBatch_Click"/>
+                </Grid>
+
+                <!-- Unit / Strip / Box Mode -->
+                <TextBlock Text="Sale Unit (পিস / পাতা / বক্স)" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <Grid Margin="0,0,0,14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="BtnUnitMode" Grid.Column="0" Content="Unit (পিস)" Style="{StaticResource PrimaryButton}" Click="BtnUnitMode_Click"/>
+                    <Button x:Name="BtnStripMode" Grid.Column="2" Content="Strip (পাতা)" Style="{StaticResource OutlineButton}" Click="BtnStripMode_Click"/>
+                    <Button x:Name="BtnBoxMode" Grid.Column="4" Content="Box (বক্স)" Style="{StaticResource OutlineButton}" Click="BtnBoxMode_Click"/>
                 </Grid>
 
                 <!-- Qty Input & Stepper -->

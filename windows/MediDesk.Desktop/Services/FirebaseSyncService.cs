@@ -83,6 +83,11 @@ public class MedicineDto
     [JsonPropertyName("minStockAlert")] public int MinStockAlert { get; set; } = 15;
     [JsonPropertyName("vatPercent")] public double VatPercent { get; set; }
     [JsonPropertyName("rackNo")] public string RackNo { get; set; } = "";
+    [JsonPropertyName("boxPacking")] public string BoxPacking { get; set; } = "";
+    [JsonPropertyName("unitsPerBox")] public int UnitsPerBox { get; set; } = 10;
+    [JsonPropertyName("stripPacking")] public string StripPacking { get; set; } = "";
+    [JsonPropertyName("fixedSaleRate")] public double FixedSaleRate { get; set; }
+    [JsonPropertyName("status")] public string Status { get; set; } = "ACTIVE";
     [JsonPropertyName("createdAt")] public long CreatedAt { get; set; }
 }
 
@@ -100,6 +105,7 @@ public class BatchDto
     [JsonPropertyName("loosePieces")] public int LoosePieces { get; set; }
     [JsonPropertyName("initialQty")] public int InitialQty { get; set; }
     [JsonPropertyName("supplierId")] public long? SupplierId { get; set; }
+    [JsonPropertyName("mrp")] public double Mrp { get; set; }
     [JsonPropertyName("createdAt")] public long CreatedAt { get; set; }
 }
 
@@ -169,6 +175,8 @@ public class SaleItemDto
     [JsonPropertyName("isPieceMode")] public bool IsPieceMode { get; set; }
     [JsonPropertyName("pcsPerPack")] public int PcsPerPack { get; set; } = 1;
     [JsonPropertyName("doseNote")] public string DoseNote { get; set; } = "";
+    [JsonPropertyName("saleUnit")] public string SaleUnit { get; set; } = "";
+    [JsonPropertyName("rateMode")] public string RateMode { get; set; } = "BATCH";
 }
 
 public class PurchaseDto
@@ -182,6 +190,8 @@ public class PurchaseDto
     [JsonPropertyName("dueAmount")] public double DueAmount { get; set; }
     [JsonPropertyName("paymentMethod")] public string PaymentMethod { get; set; } = "CASH";
     [JsonPropertyName("note")] public string Note { get; set; } = "";
+    [JsonPropertyName("discountAmount")] public double DiscountAmount { get; set; }
+    [JsonPropertyName("status")] public string Status { get; set; } = "COMPLETED";
     [JsonPropertyName("createdBy")] public string CreatedBy { get; set; } = "";
     [JsonPropertyName("purchaseDate")] public long PurchaseDate { get; set; }
 }
@@ -200,6 +210,9 @@ public class PurchaseItemDto
     [JsonPropertyName("sellingPrice")] public double SellingPrice { get; set; }
     [JsonPropertyName("wholesalePrice")] public double WholesalePrice { get; set; }
     [JsonPropertyName("lineTotal")] public double LineTotal { get; set; }
+    [JsonPropertyName("unitsPerBox")] public int UnitsPerBox { get; set; } = 1;
+    [JsonPropertyName("mrp")] public double Mrp { get; set; }
+    [JsonPropertyName("returnedQty")] public int ReturnedQty { get; set; }
 }
 
 public class ExpenseDto
@@ -262,26 +275,45 @@ public class SyncStateFile
     public long LastAppliedAt { get; set; }
 }
 
+public sealed class SafeDoubleConverter : JsonConverter<double>
+{
+    public override double Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetDouble(out var n))
+            return double.IsFinite(n) ? n : 0;
+        if (reader.TokenType == JsonTokenType.String && double.TryParse(reader.GetString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var s))
+            return double.IsFinite(s) ? s : 0;
+        return 0;
+    }
+
+    public override void Write(Utf8JsonWriter writer, double value, JsonSerializerOptions options)
+        => writer.WriteNumberValue(double.IsFinite(value) ? value : 0);
+}
+
 public class FirebaseSyncService : IDisposable
 {
     public const string RtdbUrl = "https://chat-881cc-default-rtdb.europe-west1.firebasedatabase.app";
     public const string RootPath = "medidesk";
 
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNameCaseInsensitive = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        NumberHandling = JsonNumberHandling.AllowReadingFromString,
+        Converters = { new SafeDoubleConverter() }
     };
 
     private readonly PharmacyRepository _repo;
     private readonly string _statePath;
     private readonly object _pushLock = new();
+    private readonly SemaphoreSlim _syncLock = new(1, 1);
     private CancellationTokenSource? _loopCts;
     private CancellationTokenSource? _pushCts;
     private string _deviceId = "";
     private long _lastAppliedAt;
     private volatile bool _isApplyingRemote;
+    private volatile bool _permissionBlocked;
 
     public SyncStateKind State { get; private set; } = SyncStateKind.Idle;
     public string StatusMessage { get; private set; } = "Ready";
@@ -365,7 +397,7 @@ public class FirebaseSyncService : IDisposable
 
     public void SchedulePush()
     {
-        if (_isApplyingRemote) return;
+        if (_isApplyingRemote || _permissionBlocked) return;
         lock (_pushLock)
         {
             _pushCts?.Cancel();
@@ -413,12 +445,14 @@ public class FirebaseSyncService : IDisposable
         }
         catch (Exception ex)
         {
+            if (ex.Message.Contains("Permission", StringComparison.OrdinalIgnoreCase)) _permissionBlocked = true;
             SetStatus(SyncStateKind.Error, FriendlyError(ex.Message));
         }
     }
 
     private async Task CheckRemoteMetaAsync(CancellationToken ct)
     {
+        if (_permissionBlocked) return;
         try
         {
             var meta = await FetchMetaAsync(ct);
@@ -432,16 +466,36 @@ public class FirebaseSyncService : IDisposable
         }
         catch (Exception ex)
         {
+            if (ex.Message.Contains("Permission", StringComparison.OrdinalIgnoreCase)) _permissionBlocked = true;
             SetStatus(SyncStateKind.Error, FriendlyError(ex.Message));
         }
+    }
+
+    private static async Task<string> ReadFirebaseErrorAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
+        if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized || resp.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            return "Permission denied — update Firebase RTDB Rules for /medidesk";
+        try
+        {
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                if (body.Contains("Permission denied", StringComparison.OrdinalIgnoreCase))
+                    return "Permission denied — update Firebase RTDB Rules for /medidesk";
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.TryGetProperty("error", out var errEl))
+                    return errEl.GetString() ?? $"HTTP {(int)resp.StatusCode}";
+            }
+        }
+        catch { }
+        return $"HTTP {(int)resp.StatusCode} ({resp.ReasonPhrase})";
     }
 
     private static async Task<SyncMetaDto?> FetchMetaAsync(CancellationToken ct)
     {
         var resp = await Http.GetAsync($"{RtdbUrl}/{RootPath}/syncMeta.json", ct);
-        if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized || resp.StatusCode == System.Net.HttpStatusCode.Forbidden)
-            throw new InvalidOperationException("Permission denied — check Firebase RTDB Rules");
-        resp.EnsureSuccessStatusCode();
+        if (!resp.IsSuccessStatusCode)
+            throw new InvalidOperationException(await ReadFirebaseErrorAsync(resp, ct));
         var body = await resp.Content.ReadAsStringAsync(ct);
         if (string.IsNullOrWhiteSpace(body) || body == "null") return null;
         return JsonSerializer.Deserialize<SyncMetaDto>(body, JsonOpts);
@@ -449,6 +503,8 @@ public class FirebaseSyncService : IDisposable
 
     public async Task<(bool ok, string message)> PushAllNowAsync(CancellationToken ct = default)
     {
+        _permissionBlocked = false;
+        await _syncLock.WaitAsync(ct);
         try
         {
             SetStatus(SyncStateKind.Syncing, "Pushing to cloud...");
@@ -457,14 +513,15 @@ public class FirebaseSyncService : IDisposable
             var json = JsonSerializer.Serialize(snapshot, JsonOpts);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
             var resp = await Http.PutAsync($"{RtdbUrl}/{RootPath}.json", content, ct);
-            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized || resp.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            if (!resp.IsSuccessStatusCode)
             {
-                var err = "Permission denied — check Firebase RTDB Rules";
+                var err = await ReadFirebaseErrorAsync(resp, ct);
+                if (err.Contains("Permission", StringComparison.OrdinalIgnoreCase)) _permissionBlocked = true;
                 SetStatus(SyncStateKind.Error, err);
                 return (false, err);
             }
-            resp.EnsureSuccessStatusCode();
             _lastAppliedAt = now;
+            _permissionBlocked = false;
             SaveState();
             SetStatus(SyncStateKind.Synced, "Synced with Firebase");
             return (true, "Cloud backup synced to Firebase.");
@@ -475,27 +532,39 @@ public class FirebaseSyncService : IDisposable
             SetStatus(SyncStateKind.Offline, err);
             return (false, err);
         }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            var err = "Connection timed out — check internet";
+            SetStatus(SyncStateKind.Offline, err);
+            return (false, err);
+        }
         catch (Exception ex)
         {
             var err = FriendlyError(ex.Message);
             SetStatus(SyncStateKind.Error, err);
             return (false, err);
         }
+        finally
+        {
+            _syncLock.Release();
+        }
     }
 
     public async Task<(bool ok, string message)> PullNowAsync(CancellationToken ct = default)
     {
+        _permissionBlocked = false;
+        await _syncLock.WaitAsync(ct);
         try
         {
             SetStatus(SyncStateKind.Syncing, "Syncing from cloud...");
             var resp = await Http.GetAsync($"{RtdbUrl}/{RootPath}.json", ct);
-            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized || resp.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            if (!resp.IsSuccessStatusCode)
             {
-                var err = "Permission denied — check Firebase RTDB Rules";
+                var err = await ReadFirebaseErrorAsync(resp, ct);
+                if (err.Contains("Permission", StringComparison.OrdinalIgnoreCase)) _permissionBlocked = true;
                 SetStatus(SyncStateKind.Error, err);
                 return (false, err);
             }
-            resp.EnsureSuccessStatusCode();
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (string.IsNullOrWhiteSpace(body) || body == "null")
             {
@@ -532,11 +601,21 @@ public class FirebaseSyncService : IDisposable
             SetStatus(SyncStateKind.Offline, err);
             return (false, err);
         }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            var err = "Connection timed out — check internet";
+            SetStatus(SyncStateKind.Offline, err);
+            return (false, err);
+        }
         catch (Exception ex)
         {
             var err = FriendlyError(ex.Message);
             SetStatus(SyncStateKind.Error, err);
             return (false, err);
+        }
+        finally
+        {
+            _syncLock.Release();
         }
     }
 
@@ -581,11 +660,13 @@ public class FirebaseSyncService : IDisposable
         {
             foreach (var prop in el.EnumerateObject())
             {
-                if (prop.Value.ValueKind == JsonValueKind.Object)
+                if (prop.Value.ValueKind != JsonValueKind.Object) continue;
+                try
                 {
                     var item = JsonSerializer.Deserialize<T>(prop.Value.GetRawText(), JsonOpts);
                     if (item != null) dict[prop.Name] = item;
                 }
+                catch { /* skip malformed record instead of failing entire sync */ }
             }
         }
         else if (el.ValueKind == JsonValueKind.Array)
@@ -595,8 +676,12 @@ public class FirebaseSyncService : IDisposable
             {
                 if (elem.ValueKind == JsonValueKind.Object)
                 {
-                    var item = JsonSerializer.Deserialize<T>(elem.GetRawText(), JsonOpts);
-                    if (item != null) dict[idx.ToString()] = item;
+                    try
+                    {
+                        var item = JsonSerializer.Deserialize<T>(elem.GetRawText(), JsonOpts);
+                        if (item != null) dict[idx.ToString()] = item;
+                    }
+                    catch { /* skip malformed record */ }
                 }
                 idx++;
             }
@@ -614,9 +699,11 @@ public class FirebaseSyncService : IDisposable
     private static string FriendlyError(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "Sync failed";
-        if (raw.Contains("permission", StringComparison.OrdinalIgnoreCase))
-            return "Permission denied — check Firebase RTDB Rules";
-        return raw.Length > 75 ? raw[..75] : raw;
+        if (raw.Contains("permission", StringComparison.OrdinalIgnoreCase) || raw.Contains("401", StringComparison.OrdinalIgnoreCase))
+            return "Permission denied — update Firebase RTDB Rules for /medidesk";
+        if (raw.Contains("timed out", StringComparison.OrdinalIgnoreCase))
+            return "Connection timed out — check internet";
+        return raw.Length > 80 ? raw[..80] : raw;
     }
 
     public void Dispose()
@@ -625,5 +712,6 @@ public class FirebaseSyncService : IDisposable
         _pushCts?.Cancel();
         _loopCts?.Dispose();
         _pushCts?.Dispose();
+        _syncLock.Dispose();
     }
 }

@@ -161,8 +161,23 @@ interface PharmacyDao {
     @Query("SELECT COUNT(*) FROM purchases")
     suspend fun countPurchases(): Int
 
+    @Query("SELECT * FROM purchases WHERE id = :id LIMIT 1")
+    suspend fun getPurchaseById(id: Long): Purchase?
+
+    @Query("SELECT * FROM purchases WHERE lower(trim(invoiceNo)) = lower(trim(:invoiceNo)) LIMIT 1")
+    suspend fun getPurchaseByInvoiceNo(invoiceNo: String): Purchase?
+
+    @Query("SELECT * FROM purchases WHERE clientRequestId = :reqId LIMIT 1")
+    suspend fun getPurchaseByRequestId(reqId: String): Purchase?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertPurchase(purchase: Purchase): Long
+
+    @Update
+    suspend fun updatePurchase(purchase: Purchase)
+
+    @Query("SELECT * FROM purchase_items")
+    fun observeAllPurchaseItems(): Flow<List<PurchaseItem>>
 
     @Query("SELECT * FROM purchase_items")
     suspend fun getAllPurchaseItemsOnce(): List<PurchaseItem>
@@ -170,8 +185,52 @@ interface PharmacyDao {
     @Query("SELECT * FROM purchase_items WHERE purchaseId = :purchaseId")
     suspend fun getPurchaseItems(purchaseId: Long): List<PurchaseItem>
 
+    @Query("DELETE FROM purchase_items WHERE purchaseId = :purchaseId")
+    suspend fun deletePurchaseItemsForPurchase(purchaseId: Long)
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertPurchaseItem(item: PurchaseItem): Long
+
+    @Update
+    suspend fun updatePurchaseItem(item: PurchaseItem)
+
+    // Purchase Returns
+    @Query("SELECT * FROM purchase_returns ORDER BY returnDate DESC")
+    fun observePurchaseReturns(): Flow<List<PurchaseReturn>>
+
+    @Query("SELECT * FROM purchase_returns ORDER BY returnDate DESC")
+    suspend fun getAllPurchaseReturnsOnce(): List<PurchaseReturn>
+
+    @Query("SELECT COUNT(*) FROM purchase_returns")
+    suspend fun countPurchaseReturns(): Int
+
+    @Query("SELECT * FROM purchase_returns WHERE lower(trim(returnInvoiceNo)) = lower(trim(:returnInvoiceNo)) LIMIT 1")
+    suspend fun getPurchaseReturnByInvoiceNo(returnInvoiceNo: String): PurchaseReturn?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPurchaseReturn(ret: PurchaseReturn): Long
+
+    @Query("SELECT * FROM purchase_return_items")
+    fun observeAllPurchaseReturnItems(): Flow<List<PurchaseReturnItem>>
+
+    @Query("SELECT * FROM purchase_return_items")
+    suspend fun getAllPurchaseReturnItemsOnce(): List<PurchaseReturnItem>
+
+    @Query("SELECT * FROM purchase_return_items WHERE returnId = :returnId")
+    suspend fun getPurchaseReturnItems(returnId: Long): List<PurchaseReturnItem>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPurchaseReturnItem(item: PurchaseReturnItem): Long
+
+    // Purchase Audit Logs
+    @Query("SELECT * FROM purchase_audit_logs ORDER BY createdAt DESC LIMIT 300")
+    fun observePurchaseAuditLogs(): Flow<List<PurchaseAuditLog>>
+
+    @Query("SELECT * FROM purchase_audit_logs ORDER BY createdAt DESC")
+    suspend fun getAllPurchaseAuditLogsOnce(): List<PurchaseAuditLog>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseAuditLog(log: PurchaseAuditLog): Long
 
     // Expenses
     @Query("SELECT * FROM expenses ORDER BY expenseDate DESC")
@@ -267,6 +326,18 @@ interface PharmacyDao {
     suspend fun insertExpensesReplace(items: List<Expense>)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPaymentsReplace(items: List<PaymentRecord>)
+    @Query("DELETE FROM purchase_return_items")
+    suspend fun clearPurchaseReturnItems()
+    @Query("DELETE FROM purchase_returns")
+    suspend fun clearPurchaseReturns()
+    @Query("DELETE FROM purchase_audit_logs")
+    suspend fun clearPurchaseAuditLogs()
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseReturnsReplace(items: List<PurchaseReturn>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseReturnItemsReplace(items: List<PurchaseReturnItem>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseAuditLogsReplace(items: List<PurchaseAuditLog>)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertStockLedgerReplace(items: List<StockLedgerEntry>)
     @Insert(onConflict = OnConflictStrategy.REPLACE)

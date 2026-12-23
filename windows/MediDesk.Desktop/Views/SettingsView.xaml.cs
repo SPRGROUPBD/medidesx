@@ -30,6 +30,16 @@ public partial class SettingsView : UserControl
         if (App.SyncService == null) return;
         TxtSyncStatus.Text = $"Status: {App.SyncService.State} — {App.SyncService.StatusMessage}";
         TxtSyncMeta.Text = $"Project: chat-881cc (/medidesk) • Last sync: {App.SyncService.LastSyncedText}";
+        var showRules = App.SyncService.State == SyncStateKind.Error &&
+                        App.SyncService.StatusMessage.Contains("Permission", StringComparison.OrdinalIgnoreCase);
+        PnlRulesHelp.Visibility = showRules ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BtnCopyRules_Click(object sender, RoutedEventArgs e)
+    {
+        const string rules = "{\n  \"rules\": {\n    \"medidesk\": {\n      \".read\": true,\n      \".write\": true\n    }\n  }\n}";
+        Clipboard.SetText(rules);
+        MessageBox.Show("Firebase RTDB Rules copied to clipboard.", "Copied", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private void Load()

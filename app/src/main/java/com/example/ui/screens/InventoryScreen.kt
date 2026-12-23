@@ -29,6 +29,8 @@ import com.example.data.local.Medicine
 import com.example.data.local.MedicineBatch
 import com.example.data.local.StockLedgerEntry
 import com.example.data.local.defaultUnitForDosageForm
+import com.example.data.local.effectiveFixedUnitRate
+import com.example.data.local.effectiveUnitsPerBox
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.StatusPill
 import com.example.ui.i18n.LocalAppStrings
@@ -169,22 +171,23 @@ fun InventoryScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            val ppp = com.example.data.local.parsePcsPerPack(med.unitLabel)
+                                            val ppp = med.effectiveUnitsPerBox()
                                             val rateBatch = mws.batches.firstOrNull { it.expiryDate >= todayIso && it.availableQty > 0 }
                                                 ?: mws.batches.firstOrNull()
                                             val boxSell = rateBatch?.sellingPrice ?: 0.0
-                                            val unitSell = if (ppp > 1) boxSell / ppp else boxSell
+                                            val fixedUnit = med.effectiveFixedUnitRate(boxSell)
+                                            val isInactive = med.status.equals("INACTIVE", ignoreCase = true)
                                             Text("${med.brandName} ${med.strength}".trim(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                                            Text("${med.genericName} • ${med.dosageForm} • ${med.unitLabel}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("${med.genericName} • ${med.dosageForm} • ${med.unitLabel}${if (med.boxPacking.isNotBlank()) " • ${med.boxPacking}" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 StatusPill(
                                                     "${s.qty}: ${mws.sellableQty}",
                                                     if (mws.isLowStock) StatusWarning else StatusSuccess,
                                                     if (mws.isLowStock) StatusWarningBg else StatusSuccessBg
                                                 )
-                                                if (boxSell > 0.0) {
+                                                if (fixedUnit > 0.0) {
                                                     StatusPill(
-                                                        if (ppp > 1) "${formatTaka(unitSell)}/u • ${formatTaka(boxSell)}" else formatTaka(boxSell),
+                                                        "Fixed ${formatTaka(fixedUnit)}/u",
                                                         EmeraldPrimary,
                                                         MintContainer
                                                     )
@@ -196,6 +199,7 @@ fun InventoryScreen(
                                                         StatusInfoBg
                                                     )
                                                 }
+                                                if (isInactive) StatusPill("INACTIVE", StatusDanger, StatusDangerBg)
                                                 if (mws.isNearExpiry) StatusPill(s.nearExpiry, StatusWarning, StatusWarningBg)
                                                 if (mws.hasExpiredBatch) StatusPill(s.expired, StatusDanger, StatusDangerBg)
                                             }
@@ -344,8 +348,27 @@ fun InventoryScreen(
     }
 
     if (showAddMedicine) {
+        val knownManufacturers = remember(medicines) {
+            (listOf(
+                "Square Pharmaceuticals", "Incepta Pharmaceuticals", "Beximco Pharma",
+                "Renata Limited", "ACI Limited", "Opsonin Pharma", "Aristopharma",
+                "Eskayef (SK+F)", "Popular Pharma", "Radiant Pharma", "Healthcare Pharma"
+            ) + medicines.map { it.medicine.manufacturer.trim() }.filter { it.isNotBlank() })
+                .distinctBy { it.lowercase() }
+                .sorted()
+        }
+        val knownCategories = remember(medicines) {
+            (listOf(
+                "General", "Antibiotic", "Analgesic", "Gastro", "Cardiac",
+                "Diabetic", "Vitamin", "Pediatric", "Dermatology", "Respiratory", "OTC"
+            ) + medicines.map { it.medicine.category.trim() }.filter { it.isNotBlank() })
+                .distinctBy { it.lowercase() }
+                .sorted()
+        }
         AddEditMedicineDialog(
             initial = editingMedicine,
+            manufacturerOptions = knownManufacturers,
+            categoryOptions = knownCategories,
             onDismiss = { showAddMedicine = false },
             onSave = { med, buy, sell, whole, qty, batchNo, exp, applyAll ->
                 onSaveMedicineWithRate(med, buy, sell, whole, qty, batchNo, exp, applyAll) {
@@ -395,9 +418,103 @@ private fun formatNumTrim(v: Double): String {
     return s.trimEnd('0').trimEnd('.')
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DropdownWithAddNewField(
+    label: String,
+    value: String,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = ""
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var customText by remember { mutableStateOf("") }
+    var localAdded by remember { mutableStateOf<List<String>>(emptyList()) }
+    val allOptions = remember(options, localAdded, value) {
+        (options + localAdded + listOfNotNull(value.takeIf { it.isNotBlank() }))
+            .distinctBy { it.lowercase() }
+            .sorted()
+    }
+
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded },
+        modifier = modifier
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { },
+            readOnly = true,
+            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            singleLine = true,
+            modifier = Modifier
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                .fillMaxWidth()
+                .let { if (testTag.isNotBlank()) it.testTag(testTag) else it }
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            allOptions.forEach { opt ->
+                DropdownMenuItem(
+                    text = { Text(opt) },
+                    onClick = {
+                        onSelect(opt)
+                        expanded = false
+                    }
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, tint = EmeraldPrimary) },
+                text = { Text("+ Add New $label", color = EmeraldPrimary, fontWeight = FontWeight.Bold) },
+                onClick = {
+                    expanded = false
+                    customText = ""
+                    showAddDialog = true
+                }
+            )
+        }
+    }
+
+    if (showAddDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("Add New $label") },
+            text = {
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { customText = it },
+                    label = { Text(label) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = customText.isNotBlank(),
+                    onClick = {
+                        val trimmed = customText.trim()
+                        localAdded = localAdded + trimmed
+                        onSelect(trimmed)
+                        showAddDialog = false
+                    }
+                ) { Text("Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddEditMedicineDialog(
     initial: MedicineWithStock?,
+    manufacturerOptions: List<String>,
+    categoryOptions: List<String>,
     onDismiss: () -> Unit,
     onSave: (
         medicine: Medicine,
@@ -413,29 +530,40 @@ private fun AddEditMedicineDialog(
     val s = LocalAppStrings.current
     val initMed = initial?.medicine
     val primaryBatch = initial?.batches?.firstOrNull()
-    val initPcs = initMed?.let { com.example.data.local.parsePcsPerPack(it.unitLabel) } ?: 10
+    val initPcs = initMed?.effectiveUnitsPerBox() ?: 10
 
     var brand by remember { mutableStateOf(initMed?.brandName ?: "") }
     var generic by remember { mutableStateOf(initMed?.genericName ?: "") }
     var manufacturer by remember { mutableStateOf(initMed?.manufacturer ?: "") }
-    var category by remember { mutableStateOf(initMed?.category ?: "General") }
+    var category by remember { mutableStateOf(initMed?.category?.ifBlank { "General" } ?: "General") }
     var dosageForm by remember { mutableStateOf(initMed?.dosageForm?.takeIf { it.isNotBlank() } ?: "Tablet") }
+    var dosageExpanded by remember { mutableStateOf(false) }
     var strength by remember { mutableStateOf(initMed?.strength ?: "") }
     var barcode by remember { mutableStateOf(initMed?.barcode ?: "") }
+    var showBarcodeScanner by remember { mutableStateOf(false) }
+    var boxPacking by remember { mutableStateOf(initMed?.boxPacking ?: "") }
     var pcsPerBoxStr by remember { mutableStateOf(initPcs.toString()) }
+    var stripPacking by remember { mutableStateOf(initMed?.stripPacking ?: "") }
     var unit by remember { mutableStateOf(initMed?.unitLabel ?: defaultUnitForDosageForm(dosageForm)) }
     var rackNo by remember { mutableStateOf(initMed?.rackNo ?: "") }
     var minStock by remember { mutableStateOf((initMed?.minStockAlert ?: 15).toString()) }
+    var status by remember { mutableStateOf(initMed?.status?.ifBlank { "ACTIVE" } ?: "ACTIVE") }
 
     val initBuy = primaryBatch?.purchasePrice ?: 0.0
     val initSell = primaryBatch?.sellingPrice ?: 0.0
+    val initFixed = if ((initMed?.fixedSaleRate ?: 0.0) > 0.0) initMed!!.fixedSaleRate else if (initSell > 0.0 && initPcs > 0) initSell / initPcs else 0.0
     var buyBoxStr by remember { mutableStateOf(formatNumTrim(initBuy)) }
     var sellBoxStr by remember { mutableStateOf(formatNumTrim(initSell)) }
-    var sellUnitStr by remember { mutableStateOf(if (initSell > 0.0 && initPcs > 0) formatNumTrim(initSell / initPcs) else "") }
+    var sellUnitStr by remember { mutableStateOf(formatNumTrim(initFixed)) }
     var openingQtyStr by remember { mutableStateOf("") }
     var batchNoStr by remember { mutableStateOf("B-001") }
     var expDateStr by remember { mutableStateOf("2028-12-31") }
     var applyAllBatches by remember { mutableStateOf(true) }
+
+    val dosageOptions = remember {
+        (DOSAGE_FORMS + listOf("Injection", "Cream", "Drops", "Sachet", "Powder", "Ointment", "Inhaler"))
+            .distinctBy { it.lowercase() }
+    }
 
     val pcsPerBox = pcsPerBoxStr.toIntOrNull()?.coerceAtLeast(1) ?: 1
     val boxBuy = buyBoxStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
@@ -453,6 +581,16 @@ private fun AddEditMedicineDialog(
         }
     }
 
+    if (showBarcodeScanner) {
+        BarcodeScannerDialog(
+            onBarcodeDetected = { code ->
+                barcode = code.trim()
+                showBarcodeScanner = false
+            },
+            onDismiss = { showBarcodeScanner = false }
+        )
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(22.dp)) {
             Column(
@@ -462,34 +600,92 @@ private fun AddEditMedicineDialog(
                 Text(if (initMed == null) s.addMedicine else "Edit Medicine & Rate", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 OutlinedTextField(brand, { brand = it }, label = { Text(s.brandName) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(generic, { generic = it }, label = { Text(s.genericName) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(manufacturer, { manufacturer = it }, label = { Text(s.manufacturer) }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-                Text(s.dosageForm, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(DOSAGE_FORMS) { form ->
-                        FilterChip(
-                            selected = dosageForm.equals(form, ignoreCase = true),
-                            onClick = {
-                                dosageForm = form
-                                if (initMed == null) {
-                                    val defUnit = defaultUnitForDosageForm(form)
-                                    val defPcs = com.example.data.local.parsePcsPerPack(defUnit)
-                                    pcsPerBoxStr = defPcs.toString()
-                                    unit = defUnit
-                                    if (boxSell > 0.0) sellUnitStr = formatNumTrim(boxSell / defPcs.coerceAtLeast(1))
+                // 3. Manufacturer / Company Dropdown + Add New
+                DropdownWithAddNewField(
+                    label = s.manufacturer,
+                    value = manufacturer,
+                    options = manufacturerOptions,
+                    onSelect = { manufacturer = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "med_manufacturer_dropdown"
+                )
+
+                // 4. Category Dropdown + Add New & 5. Strength
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DropdownWithAddNewField(
+                        label = s.category,
+                        value = category,
+                        options = categoryOptions,
+                        onSelect = { category = it },
+                        modifier = Modifier.weight(1f),
+                        testTag = "med_category_dropdown"
+                    )
+                    OutlinedTextField(
+                        value = strength,
+                        onValueChange = { strength = it },
+                        label = { Text("Strength") },
+                        placeholder = { Text("500mg") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+
+                // 6. Dosage Form Dropdown
+                ExposedDropdownMenuBox(
+                    expanded = dosageExpanded,
+                    onExpandedChange = { dosageExpanded = !dosageExpanded },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = dosageForm,
+                        onValueChange = { },
+                        readOnly = true,
+                        label = { Text(s.dosageForm) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = dosageExpanded) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                            .testTag("med_dosage_dropdown")
+                    )
+                    ExposedDropdownMenu(expanded = dosageExpanded, onDismissRequest = { dosageExpanded = false }) {
+                        dosageOptions.forEach { form ->
+                            DropdownMenuItem(
+                                text = { Text(form) },
+                                onClick = {
+                                    dosageForm = form
+                                    dosageExpanded = false
+                                    if (initMed == null) {
+                                        val defUnit = defaultUnitForDosageForm(form)
+                                        val defPcs = com.example.data.local.parsePcsPerPack(defUnit)
+                                        pcsPerBoxStr = defPcs.toString()
+                                        unit = defUnit
+                                        if (boxSell > 0.0) sellUnitStr = formatNumTrim(boxSell / defPcs.coerceAtLeast(1))
+                                    }
                                 }
-                            },
-                            label = { Text(form, maxLines = 1) }
-                        )
+                            )
+                        }
                     }
                 }
 
+                // 7. Barcode Scan + Manual & Rack No
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(category, { category = it }, label = { Text(s.category) }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(strength, { strength = it }, label = { Text("Strength") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(barcode, { barcode = it }, label = { Text(s.barcode) }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = barcode,
+                        onValueChange = { barcode = it },
+                        label = { Text(s.barcode) },
+                        singleLine = true,
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showBarcodeScanner = true },
+                                modifier = Modifier.testTag("med_barcode_scan_btn")
+                            ) {
+                                Icon(Icons.Filled.QrCodeScanner, contentDescription = s.scanBarcode, tint = EmeraldPrimary)
+                            }
+                        },
+                        modifier = Modifier.weight(1.2f)
+                    )
                     OutlinedTextField(
                         rackNo,
                         { rackNo = it },
@@ -523,13 +719,17 @@ private fun AddEditMedicineDialog(
                                         }
                                     }
                                 },
-                                label = { Text("Pcs / Box") },
+                                label = { Text("Units / Box") },
                                 placeholder = { Text("100") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f).testTag("med_pcs_per_box_input")
                             )
-                            OutlinedTextField(unit, { unit = it }, label = { Text("Unit Label") }, singleLine = true, modifier = Modifier.weight(1.2f))
+                            OutlinedTextField(boxPacking, { boxPacking = it }, label = { Text("Box Packing") }, placeholder = { Text("10x10") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(stripPacking, { stripPacking = it }, label = { Text("Strip Packing (Opt)") }, placeholder = { Text("10") }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(unit, { unit = it }, label = { Text("Unit Label") }, singleLine = true, modifier = Modifier.weight(1f))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
@@ -552,7 +752,7 @@ private fun AddEditMedicineDialog(
                                     val us = raw.toDoubleOrNull()
                                     sellBoxStr = if (us != null && us > 0.0) formatNumTrim(us * pcsPerBox) else ""
                                 },
-                                label = { Text("Per Unit Sell (৳)") },
+                                label = { Text("Fixed Sale Rate/u (৳)") },
                                 placeholder = { Text("5") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -570,6 +770,19 @@ private fun AddEditMedicineDialog(
                                 modifier = Modifier.weight(1f).testTag("med_box_buy_input")
                             )
                             OutlinedTextField(minStock, { minStock = it }, label = { Text(s.minStock) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Status:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            FilterChip(
+                                selected = status.equals("ACTIVE", ignoreCase = true),
+                                onClick = { status = "ACTIVE" },
+                                label = { Text("ACTIVE") }
+                            )
+                            FilterChip(
+                                selected = status.equals("INACTIVE", ignoreCase = true),
+                                onClick = { status = "INACTIVE" },
+                                label = { Text("INACTIVE") }
+                            )
                         }
                         if (boxSell > 0.0 || boxBuy > 0.0) {
                             Text(
@@ -602,6 +815,8 @@ private fun AddEditMedicineDialog(
                             val buyVal = buyBoxStr.toDoubleOrNull()
                             val sellVal = sellBoxStr.toDoubleOrNull()
                                 ?: sellUnitStr.toDoubleOrNull()?.let { it * pcsPerBox }
+                            val fixedRateVal = sellUnitStr.toDoubleOrNull()
+                                ?: (sellVal?.let { if (pcsPerBox > 0) it / pcsPerBox else 0.0 } ?: 0.0)
                             onSave(
                                 (initMed ?: Medicine(brandName = "", genericName = "", manufacturer = "", category = "")).copy(
                                     brandName = brand,
@@ -613,6 +828,11 @@ private fun AddEditMedicineDialog(
                                     barcode = barcode,
                                     unitLabel = unit.trim().ifBlank { defaultUnitForDosageForm(dosageForm) },
                                     rackNo = rackNo.trim(),
+                                    boxPacking = boxPacking.trim(),
+                                    unitsPerBox = pcsPerBox,
+                                    stripPacking = stripPacking.trim(),
+                                    fixedSaleRate = fixedRateVal.coerceAtLeast(0.0),
+                                    status = status,
                                     minStockAlert = minStock.toIntOrNull() ?: 15
                                 ),
                                 buyVal,

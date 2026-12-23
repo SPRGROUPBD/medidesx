@@ -272,10 +272,12 @@ fun PurchasesScreen(
     suppliers: List<Supplier>,
     medicines: List<Medicine>,
     onBack: () -> Unit,
-    onRecordPurchase: (Long, String, Double, String, List<PurchaseLineRequest>, String, () -> Unit) -> Unit
+    onRecordPurchase: (Long, String, Double, String, List<PurchaseLineRequest>, String, Double, () -> Unit) -> Unit,
+    onPurchaseReturn: (purchaseId: Long, reason: String) -> Unit
 ) {
     val s = LocalAppStrings.current
     var showAdd by remember { mutableStateOf(false) }
+    var returnTarget by remember { mutableStateOf<Purchase?>(null) }
 
     SubScreenScaffold(
         title = s.purchases,
@@ -302,13 +304,35 @@ fun PurchasesScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(modifier = Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${p.invoiceNo} • ${p.supplierName}", fontWeight = FontWeight.Bold)
-                            Text("${p.paymentMethod} • ${formatDateTime(p.purchaseDate)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (p.dueAmount > 0) StatusPill("${s.due}: ${formatTaka(p.dueAmount)}", StatusDanger, StatusDangerBg)
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${p.invoiceNo} • ${p.supplierName}", fontWeight = FontWeight.Bold)
+                                Text("${p.paymentMethod} • ${formatDateTime(p.purchaseDate)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(formatTaka(p.totalAmount), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = TealSecondary)
                         }
-                        Text(formatTaka(p.totalAmount), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = TealSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (p.status.equals("RETURNED", ignoreCase = true)) {
+                                StatusPill("RETURNED", StatusDanger, StatusDangerBg)
+                            } else if (p.dueAmount > 0) {
+                                StatusPill("${s.due}: ${formatTaka(p.dueAmount)}", StatusDanger, StatusDangerBg)
+                            } else {
+                                StatusPill("PAID", StatusSuccess, StatusSuccessBg)
+                            }
+                            if (p.discountAmount > 0.0) {
+                                StatusPill("Disc ${formatTaka(p.discountAmount)}", StatusInfo, StatusInfoBg)
+                            }
+                        }
+                        if (role.canManagePurchases && !p.status.equals("RETURNED", ignoreCase = true)) {
+                            OutlinedButton(
+                                onClick = { returnTarget = p },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusDanger),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Purchase Return")
+                            }
+                        }
                     }
                 }
             }
@@ -320,10 +344,32 @@ fun PurchasesScreen(
             suppliers = suppliers,
             medicines = medicines,
             onDismiss = { showAdd = false },
-            onSave = { supId, poNo, paid, method, lines, note ->
-                onRecordPurchase(supId, poNo, paid, method, lines, note) { showAdd = false }
+            onSave = { supId, poNo, paid, method, lines, note, disc ->
+                onRecordPurchase(supId, poNo, paid, method, lines, note, disc) { showAdd = false }
             }
         )
+    }
+
+    returnTarget?.let { po ->
+        var reason by remember { mutableStateOf("") }
+        Dialog(onDismissRequest = { returnTarget = null }) {
+            Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(22.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Purchase Return: ${po.invoiceNo}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text("Batch stock & supplier balance will be adjusted automatically.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(reason, { reason = it }, label = { Text(s.reason) }, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton({ returnTarget = null }, Modifier.weight(1f)) { Text(s.cancel) }
+                        Button({
+                            onPurchaseReturn(po.id, reason)
+                            returnTarget = null
+                        }, colors = ButtonDefaults.buttonColors(containerColor = StatusDanger), modifier = Modifier.weight(1f)) {
+                            Text("Confirm")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -333,7 +379,7 @@ private fun RecordPurchaseDialog(
     suppliers: List<Supplier>,
     medicines: List<Medicine>,
     onDismiss: () -> Unit,
-    onSave: (Long, String, Double, String, List<PurchaseLineRequest>, String) -> Unit
+    onSave: (Long, String, Double, String, List<PurchaseLineRequest>, String, Double) -> Unit
 ) {
     val s = LocalAppStrings.current
     var selectedSup by remember { mutableStateOf(suppliers.first()) }
@@ -343,14 +389,21 @@ private fun RecordPurchaseDialog(
     var poNo by remember { mutableStateOf("") }
     var batchNo by remember { mutableStateOf("B-${System.currentTimeMillis() % 10000}") }
     var expDate by remember { mutableStateOf("2028-06-30") }
-    var qtyStr by remember { mutableStateOf("20") }
-    var buyStr by remember { mutableStateOf("45") }
-    var sellStr by remember { mutableStateOf("60") }
+    var qtyStr by remember { mutableStateOf("10") }
+    var upbStr by remember { mutableStateOf(selectedMed.effectiveUnitsPerBox().toString()) }
+    var buyStr by remember { mutableStateOf("") }
+    var mrpStr by remember { mutableStateOf("") }
+    var sellStr by remember { mutableStateOf("") }
+    var discountStr by remember { mutableStateOf("0") }
     var paidStr by remember { mutableStateOf("") }
 
-    val qty = qtyStr.toIntOrNull() ?: 0
-    val buy = buyStr.toDoubleOrNull() ?: 0.0
-    val total = qty * buy
+    val qty = qtyStr.toIntOrNull()?.coerceAtLeast(0) ?: 0
+    val upb = upbStr.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    val buy = buyStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val discount = discountStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val gross = qty * buy
+    val netTotal = (gross - discount).coerceAtLeast(0.0)
+    val unitBuy = buy / upb
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(22.dp)) {
@@ -365,7 +418,16 @@ private fun RecordPurchaseDialog(
                 ExposedDropdownMenuBox(medExp, { medExp = !medExp }) {
                     OutlinedTextField(selectedMed.brandName, {}, readOnly = true, label = { Text(s.brandName) }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(medExp) }, modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable))
                     ExposedDropdownMenu(medExp, { medExp = false }) {
-                        medicines.forEach { med -> DropdownMenuItem(text = { Text(med.brandName) }, onClick = { selectedMed = med; medExp = false }) }
+                        medicines.forEach { med ->
+                            DropdownMenuItem(
+                                text = { Text(med.brandName) },
+                                onClick = {
+                                    selectedMed = med
+                                    upbStr = med.effectiveUnitsPerBox().toString()
+                                    medExp = false
+                                }
+                            )
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -374,14 +436,29 @@ private fun RecordPurchaseDialog(
                 }
                 OutlinedTextField(expDate, { expDate = it }, label = { Text("Expiry (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(qtyStr, { qtyStr = it }, label = { Text(s.qty) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                    OutlinedTextField(buyStr, { buyStr = it }, label = { Text("Buy ৳") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    OutlinedTextField(sellStr, { sellStr = it }, label = { Text("Sell ৳") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(qtyStr, { qtyStr = it }, label = { Text("Box Qty") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                    OutlinedTextField(upbStr, { upbStr = it }, label = { Text("Units/Box") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(paidStr, { paidStr = it }, label = { Text("Paid now (Total: ${formatTaka(total)})") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(buyStr, { buyStr = it }, label = { Text("Buy/Box ৳") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(mrpStr, { mrpStr = it }, label = { Text("MRP/Box ৳") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(sellStr, { sellStr = it }, label = { Text("Sale/Box ৳") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(discountStr, { discountStr = it }, label = { Text("Discount ৳") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                }
+                Text(
+                    "Auto Per-Unit Buy: ${formatTaka(unitBuy)} • Total Units: ${qty * upb} • Net: ${formatTaka(netTotal)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = MonoFontFamily,
+                    color = EmeraldPrimary
+                )
+                OutlinedTextField(paidStr, { paidStr = it }, label = { Text("Paid now (Net: ${formatTaka(netTotal)})") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onDismiss, Modifier.weight(1f)) { Text(s.cancel) }
                     Button({
+                        val mrpVal = mrpStr.toDoubleOrNull() ?: 0.0
+                        val sellVal = sellStr.toDoubleOrNull() ?: if (mrpVal > 0) mrpVal else buy
                         val line = PurchaseLineRequest(
                             medicineId = selectedMed.id,
                             medicineName = selectedMed.brandName,
@@ -390,11 +467,13 @@ private fun RecordPurchaseDialog(
                             expiryDate = expDate,
                             qty = qty,
                             purchasePrice = buy,
-                            sellingPrice = sellStr.toDoubleOrNull() ?: buy,
-                            wholesalePrice = buy * 1.08
+                            sellingPrice = sellVal,
+                            wholesalePrice = (buy + sellVal) / 2.0,
+                            unitsPerBox = upb,
+                            mrp = if (mrpVal > 0) mrpVal else sellVal
                         )
-                        onSave(selectedSup.id, poNo, paidStr.toDoubleOrNull() ?: total, "CASH", listOf(line), "Purchase entry")
-                    }, Modifier.weight(1f)) { Text(s.save) }
+                        onSave(selectedSup.id, poNo, paidStr.toDoubleOrNull() ?: netTotal, "CASH", listOf(line), "Purchase entry", discount)
+                    }, enabled = qty > 0 && buy > 0.0, modifier = Modifier.weight(1f)) { Text(s.save) }
                 }
             }
         }
@@ -736,6 +815,45 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (syncStatus.state == com.example.data.remote.CloudSyncState.ERROR &&
+                        syncStatus.message.contains("Permission", ignoreCase = true)
+                    ) {
+                        val rtdbRules = "{\n  \"rules\": {\n    \"medidesk\": {\n      \".read\": true,\n      \".write\": true\n    }\n  }\n}"
+                        Surface(
+                            color = StatusDangerBg,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    if (settings.language == AppLanguage.BN)
+                                        "Firebase Console → Realtime Database → Rules-এ নিচের rule publish করুন:"
+                                    else
+                                        "Open Firebase Console → Realtime Database → Rules and publish:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = StatusDanger
+                                )
+                                Text(
+                                    rtdbRules,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = MonoFontFamily,
+                                    color = InkPrimary
+                                )
+                                TextButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Firebase RTDB Rules", rtdbRules))
+                                        android.widget.Toast.makeText(context, "Rules copied", android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.testTag("copy_rtdb_rules_button")
+                                ) {
+                                    Text(if (settings.language == AppLanguage.BN) "Rules কপি করুন" else "Copy Rules")
+                                }
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onPushCloud,

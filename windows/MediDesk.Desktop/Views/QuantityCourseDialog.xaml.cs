@@ -8,14 +8,18 @@ public partial class QuantityCourseDialog : Window
 {
     private readonly MedicineWithStock _med;
     private readonly List<MedicineBatch> _validBatches;
-    private bool _isPieceMode;
+    private string _rateMode; // FIXED or BATCH
+    private string _saleUnit; // UNIT, STRIP, BOX
     private int _selectedDays;
     private int _selectedDose = 1;
     private bool _suppressTextEvent;
 
     public MedicineBatch? SelectedBatch { get; private set; }
     public int SelectedQty { get; private set; } = 1;
-    public bool IsPieceMode => _isPieceMode;
+    public bool IsPieceMode => _saleUnit == "UNIT";
+    public string SelectedSaleUnit => _saleUnit;
+    public string SelectedRateMode => _rateMode;
+    public double SelectedUnitPrice { get; private set; }
     public string DoseNote { get; private set; } = "";
 
     private sealed class BatchOption
@@ -25,30 +29,35 @@ public partial class QuantityCourseDialog : Window
         public override string ToString()
         {
             var priceText = PcsPerPack > 1
-                ? $"Tk {Batch.SellingPrice / PcsPerPack:0.00}/pc (Box Tk {Batch.SellingPrice:0.00})"
+                ? $"Tk {Batch.SellingPrice / PcsPerPack:0.00}/u (Box Tk {Batch.SellingPrice:0.00})"
                 : $"Tk {Batch.SellingPrice:0.00}";
             return $"{Batch.BatchNo}  •  Exp: {Batch.ExpiryDate}  •  Stock: {Batch.FormatStock(PcsPerPack)}  •  {priceText}";
         }
     }
 
-    public QuantityCourseDialog(MedicineWithStock med)
+    public QuantityCourseDialog(MedicineWithStock med, string initialRateMode = "FIXED")
     {
         _med = med;
+        _rateMode = initialRateMode.Equals("BATCH", StringComparison.OrdinalIgnoreCase) ? "BATCH" : "FIXED";
         _validBatches = med.Batches.Where(b => !b.IsExpired).OrderBy(b => b.ExpiryDate).ToList();
-        _isPieceMode = med.PcsPerPack > 1;
+        _saleUnit = med.PcsPerPack > 1 ? "UNIT" : "BOX";
 
         InitializeComponent();
 
         TxtMedTitle.Text = med.BrandName;
-        TxtMedSubtitle.Text = $"{med.GenericName}  •  {med.Strength}  •  {med.UnitLabel}";
+        TxtMedSubtitle.Text = $"{med.GenericName}  •  {med.Strength}  •  {med.UnitLabel}" +
+                              (med.FixedSaleRate > 0 ? $"  •  Fixed: Tk {med.FixedSaleRate:0.00}/u" : "");
 
         var options = _validBatches.Select(b => new BatchOption { Batch = b, PcsPerPack = med.PcsPerPack }).ToList();
         CmbBatch.ItemsSource = options;
         if (options.Count > 0) CmbBatch.SelectedIndex = 0;
 
+        var hasStrip = med.Medicine.StripSize > 0 || med.PcsPerPack > 10;
+        BtnStripMode.IsEnabled = hasStrip;
         if (med.PcsPerPack <= 1)
         {
-            BtnPieceMode.IsEnabled = false;
+            BtnUnitMode.IsEnabled = false;
+            BtnStripMode.IsEnabled = false;
             CoursePanel.Visibility = Visibility.Collapsed;
         }
 
@@ -60,9 +69,12 @@ public partial class QuantityCourseDialog : Window
     {
         var primary = (Style)Application.Current.Resources["PrimaryButton"];
         var outline = (Style)Application.Current.Resources["OutlineButton"];
-        BtnPieceMode.Style = _isPieceMode ? primary : outline;
-        BtnPackMode.Style = _isPieceMode ? outline : primary;
-        CoursePanel.Visibility = _isPieceMode && _med.PcsPerPack > 1 ? Visibility.Visible : Visibility.Collapsed;
+        BtnRateFixed.Style = _rateMode == "FIXED" ? primary : outline;
+        BtnRateBatch.Style = _rateMode == "BATCH" ? primary : outline;
+        BtnUnitMode.Style = _saleUnit == "UNIT" ? primary : outline;
+        BtnStripMode.Style = _saleUnit == "STRIP" ? primary : outline;
+        BtnBoxMode.Style = _saleUnit == "BOX" ? primary : outline;
+        CoursePanel.Visibility = _saleUnit == "UNIT" && _med.PcsPerPack > 1 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void CmbBatch_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -71,16 +83,39 @@ public partial class QuantityCourseDialog : Window
         Recalc();
     }
 
-    private void BtnPieceMode_Click(object sender, RoutedEventArgs e)
+    private void BtnRateFixed_Click(object sender, RoutedEventArgs e)
     {
-        _isPieceMode = true;
+        _rateMode = "FIXED";
         UpdateModeButtons();
         Recalc();
     }
 
-    private void BtnPackMode_Click(object sender, RoutedEventArgs e)
+    private void BtnRateBatch_Click(object sender, RoutedEventArgs e)
     {
-        _isPieceMode = false;
+        _rateMode = "BATCH";
+        UpdateModeButtons();
+        Recalc();
+    }
+
+    private void BtnUnitMode_Click(object sender, RoutedEventArgs e)
+    {
+        _saleUnit = "UNIT";
+        UpdateModeButtons();
+        Recalc();
+    }
+
+    private void BtnStripMode_Click(object sender, RoutedEventArgs e)
+    {
+        _saleUnit = "STRIP";
+        _selectedDays = 0;
+        DoseNote = "";
+        UpdateModeButtons();
+        Recalc();
+    }
+
+    private void BtnBoxMode_Click(object sender, RoutedEventArgs e)
+    {
+        _saleUnit = "BOX";
         _selectedDays = 0;
         DoseNote = "";
         UpdateModeButtons();
@@ -125,7 +160,7 @@ public partial class QuantityCourseDialog : Window
     {
         if (sender is Button b && int.TryParse(b.Tag?.ToString(), out var days))
         {
-            _isPieceMode = true;
+            _saleUnit = "UNIT";
             _selectedDays = days;
             UpdateModeButtons();
             ApplyCourseQty();
@@ -178,15 +213,26 @@ public partial class QuantityCourseDialog : Window
 
         var qty = int.TryParse(TxtQty.Text.Trim(), out var v) ? v : 0;
         var ppp = Math.Max(1, _med.PcsPerPack);
-        var unitPrice = _isPieceMode ? SelectedBatch.SellingPrice / ppp : SelectedBatch.SellingPrice;
-        var unitTag = _isPieceMode ? "pc" : "strip";
+        var mult = PharmacyHelpers.SaleUnitMultiplier(_saleUnit, _saleUnit == "UNIT", ppp, _med.Medicine.StripPacking);
+        var basePerUnit = _rateMode == "FIXED"
+            ? _med.Medicine.EffectiveFixedUnitRate(SelectedBatch.SellingPrice)
+            : SelectedBatch.SellingPrice / ppp;
+        var unitPrice = Math.Round(basePerUnit * mult, 2);
+        var unitTag = _saleUnit switch
+        {
+            "UNIT" => "Unit",
+            "STRIP" => $"Strip ({mult}u)",
+            _ => $"Box ({mult}u)"
+        };
 
         var availPcs = SelectedBatch.TotalPieces(ppp);
-        var neededPcs = _isPieceMode ? qty : qty * ppp;
+        var neededPcs = qty * mult;
+        SelectedUnitPrice = unitPrice;
 
-        TxtUnitRate.Text = $"Rate: Tk {unitPrice:0.00} / {unitTag}" + (string.IsNullOrWhiteSpace(DoseNote) ? "" : $"  •  {DoseNote}");
+        var modeText = _rateMode == "FIXED" ? "Fixed Rate" : "Batch Rate";
+        TxtUnitRate.Text = $"{modeText}: Tk {unitPrice:0.00} / {unitTag}" + (string.IsNullOrWhiteSpace(DoseNote) ? "" : $"  •  {DoseNote}");
         TxtLineTotal.Text = $"Tk {(unitPrice * Math.Max(0, qty)):0.00}";
-        TxtAvailStock.Text = $"Available: {SelectedBatch.FormatStock(ppp)} ({availPcs} total pcs)";
+        TxtAvailStock.Text = $"Available: {SelectedBatch.FormatStock(ppp)} ({availPcs} total units)";
 
         if (qty <= 0)
         {

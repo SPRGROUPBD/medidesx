@@ -166,7 +166,9 @@ public partial class InventoryView : UserControl
         var initSellBox = refBatch?.SellingPrice ?? 0;
         var initBuyBox = refBatch?.PurchasePrice ?? 0;
         var initWhole = refBatch?.WholesalePrice ?? 0;
-        var initUnitSell = initPcs > 0 && initSellBox > 0 ? initSellBox / initPcs : 0;
+        var initFixedUnit = existing != null && existing.FixedSaleRate > 0
+            ? existing.FixedSaleRate
+            : (initPcs > 0 && initSellBox > 0 ? initSellBox / initPcs : 0);
 
         var rateCard = new Border
         {
@@ -186,17 +188,28 @@ public partial class InventoryView : UserControl
         rateHeader.SetResourceReference(TextBlock.ForegroundProperty, "OnBrandContainer");
         rateStack.Children.Add(rateHeader);
 
-        var pcsPanel = LabeledField("Pcs / Box (e.g. 100)", initPcs.ToString(), out var txtPcs);
+        var pcsPanel = LabeledField("Units per Box (e.g. 100)", initPcs.ToString(), out var txtPcs);
+        var boxPackPanel = LabeledField("Box Packing (e.g. 10x10)", existing?.Medicine.BoxPacking ?? "", out var txtBoxPacking);
+        rateStack.Children.Add(TwoColGrid(pcsPanel, boxPackPanel));
+
+        var stripPackPanel = LabeledField("Strip Packing (Optional, e.g. 10)", existing?.Medicine.StripPacking ?? "", out var txtStripPacking);
         var unitPanel = LabeledField("Unit Label", existing?.UnitLabel ?? ComputeUnitLabel("Tablet", initPcs), out var txtUnit);
-        rateStack.Children.Add(TwoColGrid(pcsPanel, unitPanel));
+        rateStack.Children.Add(TwoColGrid(stripPackPanel, unitPanel));
 
         var boxMrpPanel = LabeledField("Box MRP / Sell (Tk)", FormatNumTrim(initSellBox), out var txtBoxMrp);
-        var unitMrpPanel = LabeledField("Per Unit Sell (Tk)", FormatNumTrim(initUnitSell), out var txtUnitMrp);
+        var unitMrpPanel = LabeledField("Fixed Sale Rate / Unit (Tk)", FormatNumTrim(initFixedUnit), out var txtUnitMrp);
         rateStack.Children.Add(TwoColGrid(boxMrpPanel, unitMrpPanel));
 
         var boxBuyPanel = LabeledField("Box Buy / Purchase (Tk)", FormatNumTrim(initBuyBox), out var txtBoxBuy);
         var wholePanel = LabeledField("Wholesale Box (Optional)", FormatNumTrim(initWhole), out var txtWhole);
         rateStack.Children.Add(TwoColGrid(boxBuyPanel, wholePanel));
+
+        var statusSp = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
+        statusSp.Children.Add(new TextBlock { Text = "Medicine Status", FontWeight = FontWeights.SemiBold, FontSize = 12, Margin = new Thickness(0, 0, 0, 3) });
+        var cmbStatus = new ComboBox { ItemsSource = new[] { "ACTIVE", "INACTIVE" }, Height = 33 };
+        cmbStatus.SelectedIndex = existing != null && !existing.IsActive ? 1 : 0;
+        statusSp.Children.Add(cmbStatus);
+        rateStack.Children.Add(statusSp);
 
         var txtPreview = new TextBlock
         {
@@ -216,7 +229,7 @@ public partial class InventoryView : UserControl
         };
         rateStack.Children.Add(chkAllBatches);
 
-        rateCard.Content = rateStack;
+        rateCard.Child = rateStack;
         root.Children.Add(rateCard);
 
         bool syncing = false;
@@ -347,6 +360,9 @@ public partial class InventoryView : UserControl
             double? whole = double.TryParse(txtWhole.Text.Trim(), out var wp) && wp >= 0 && !string.IsNullOrWhiteSpace(txtWhole.Text) ? wp : null;
             var openQty = txtOpenQty != null && int.TryParse(txtOpenQty.Text.Trim(), out var oq) ? Math.Max(0, oq) : 0;
 
+            double? fixedUnitRate = double.TryParse(txtUnitMrp.Text.Trim(), out var fu) && fu >= 0 && !string.IsNullOrWhiteSpace(txtUnitMrp.Text) ? fu : null;
+            var fixedRate = fixedUnitRate ?? (boxSell.HasValue && pcs > 0 ? boxSell.Value / pcs : 0);
+
             var medObj = new Medicine
             {
                 Id = existing?.Medicine.Id ?? 0,
@@ -359,6 +375,11 @@ public partial class InventoryView : UserControl
                 Barcode = txtBarcode.Text.Trim(),
                 RackNo = txtRack.Text.Trim(),
                 UnitLabel = finalUnit,
+                BoxPacking = txtBoxPacking.Text.Trim(),
+                UnitsPerBox = pcs,
+                StripPacking = txtStripPacking.Text.Trim(),
+                FixedSaleRate = Math.Max(0, fixedRate),
+                Status = cmbStatus.SelectedItem?.ToString() ?? "ACTIVE",
                 MinStockAlert = ReadMinStock(),
                 VatPercent = existing?.Medicine.VatPercent ?? 0,
                 CreatedAt = existing?.Medicine.CreatedAt ?? PharmacyHelpers.NowMs()

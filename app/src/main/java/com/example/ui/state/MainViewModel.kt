@@ -5,7 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.data.local.*
 import com.example.data.repository.CartLineRequest
+import com.example.data.repository.PurchaseDetailsData
 import com.example.data.repository.PurchaseLineRequest
+import com.example.data.repository.PurchaseReturnLineRequest
 import com.example.data.repository.SaleReceiptData
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.formatIsoDate
@@ -41,9 +43,12 @@ data class CartItem(
     val qty: Int,
     val isPieceMode: Boolean = false,
     val pcsPerPack: Int = 1,
-    val doseNote: String = ""
+    val doseNote: String = "",
+    val saleUnit: String = "UNIT", // UNIT, STRIP, BOX
+    val stripPacking: String = "",
+    val rateMode: String = "BATCH" // FIXED, BATCH
 ) {
-    val cartKey: String get() = "${batchId}_${if (isPieceMode) "PC" else "PK"}"
+    val cartKey: String get() = "${batchId}_${saleUnit}_${rateMode}"
     val lineTotal: Double get() = unitPrice * qty
 }
 
@@ -101,6 +106,18 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     val purchases: StateFlow<List<Purchase>> = repo.purchases
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val purchaseItems: StateFlow<List<PurchaseItem>> = repo.purchaseItems
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val purchaseReturns: StateFlow<List<PurchaseReturn>> = repo.purchaseReturns
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val purchaseReturnItems: StateFlow<List<PurchaseReturnItem>> = repo.purchaseReturnItems
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val purchaseAuditLogs: StateFlow<List<PurchaseAuditLog>> = repo.purchaseAuditLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val expenses: StateFlow<List<Expense>> = repo.expenses
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -128,6 +145,13 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _cart = MutableStateFlow<List<CartItem>>(emptyList())
     val cart: StateFlow<List<CartItem>> = _cart.asStateFlow()
+
+    private val _posRateMode = MutableStateFlow("FIXED") // FIXED or BATCH
+    val posRateMode: StateFlow<String> = _posRateMode.asStateFlow()
+
+    fun setPosRateMode(mode: String) {
+        _posRateMode.value = if (mode.equals("BATCH", ignoreCase = true)) "BATCH" else "FIXED"
+    }
 
     private var pendingClientRequestId: String = UUID.randomUUID().toString()
 
@@ -246,7 +270,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     ): PeriodFinancials {
         val startMs = periodStartMillis(period)
         val pSales = allSales.filter { it.saleDate >= startMs && it.status != "RETURNED" }
-        val pPurch = allPurchases.filter { it.purchaseDate >= startMs }
+        val pPurch = allPurchases.filter { it.purchaseDate >= startMs && it.status != "RETURNED" }
         val pExp = allExpenses.filter { it.expenseDate >= startMs }
         val pPayIn = allPayments.filter { it.paymentDate >= startMs && it.direction == "IN" }
 
@@ -325,7 +349,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             syncManager.pushAllNow()
                 .onSuccess { emitMsg("Cloud backup synced to Firebase") }
-                .onFailure { emitMsg(it.message ?: "Cloud push failed") }
+                .onFailure { emitMsg(syncStatus.value.message.ifBlank { "Cloud push failed" }) }
         }
     }
 
@@ -333,7 +357,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             syncManager.pullNow()
                 .onSuccess { emitMsg("Latest data pulled from Firebase") }
-                .onFailure { emitMsg(it.message ?: "Cloud pull failed") }
+                .onFailure { emitMsg(syncStatus.value.message.ifBlank { "Cloud pull failed" }) }
         }
     }
 
@@ -351,15 +375,25 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             emitMsg("No medicine found for barcode: $clean")
             return false
         }
+        if (item.medicine.status.equals("INACTIVE", ignoreCase = true)) {
+            emitMsg("${item.medicine.brandName} is INACTIVE and blocked from sale")
+            return false
+        }
         val todayIso = formatIsoDate(System.currentTimeMillis())
-        val ppp = parsePcsPerPack(item.medicine.unitLabel)
-        val validBatch = item.batches.firstOrNull { it.expiryDate >= todayIso && it.totalPieces(ppp) > 0 }
+        val upb = item.medicine.effectiveUnitsPerBox()
+        val validBatch = item.batches.firstOrNull { it.expiryDate >= todayIso && it.totalPieces(upb) > 0 }
         if (validBatch == null) {
-            val expiredOnly = item.batches.any { it.expiryDate < todayIso && it.totalPieces(ppp) > 0 }
+            val expiredOnly = item.batches.any { it.expiryDate < todayIso && it.totalPieces(upb) > 0 }
             emitMsg(if (expiredOnly) "Expired stock blocked for ${item.medicine.brandName}" else "Out of stock: ${item.medicine.brandName}")
             return false
         }
-        addBatchToCart(item.medicine, validBatch, qtyToAdd = 1, isPieceMode = ppp > 1)
+        addBatchToCart(
+            medicine = item.medicine,
+            batch = validBatch,
+            qtyToAdd = 1,
+            saleUnit = if (upb > 1) "UNIT" else "BOX",
+            rateMode = _posRateMode.value
+        )
         return true
     }
 
@@ -367,29 +401,42 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         medicine: Medicine,
         batch: MedicineBatch,
         qtyToAdd: Int = 1,
-        isPieceMode: Boolean = false,
+        saleUnit: String = "",
+        rateMode: String = "",
         doseNote: String = "",
         allowExpiredOrZero: Boolean = false
     ) {
+        if (medicine.status.equals("INACTIVE", ignoreCase = true)) {
+            emitMsg("${medicine.brandName} is INACTIVE and blocked from sale")
+            return
+        }
         val todayIso = formatIsoDate(System.currentTimeMillis())
         if (!allowExpiredOrZero && batch.expiryDate < todayIso) {
             emitMsg("Expired batch blocked (${batch.batchNo})")
             return
         }
         val cleanQty = qtyToAdd.coerceAtLeast(1)
-        val ppp = parsePcsPerPack(medicine.unitLabel)
-        val effectivePieceMode = isPieceMode && ppp > 1
-        val totalPcsAvail = batch.totalPieces(ppp)
-        val maxInMode = if (effectivePieceMode) totalPcsAvail else batch.availableQty
-        val unitPrice = if (effectivePieceMode) batch.sellingPrice / ppp else batch.sellingPrice
-        val unitCost = if (effectivePieceMode) batch.purchasePrice / ppp else batch.purchasePrice
-        val targetKey = "${batch.id}_${if (effectivePieceMode) "PC" else "PK"}"
+        val upb = medicine.effectiveUnitsPerBox()
+        val effUnit = saleUnit.ifBlank { if (upb > 1) "UNIT" else "BOX" }.uppercase()
+        val effRateMode = rateMode.ifBlank { _posRateMode.value }.uppercase()
+        val isPiece = effUnit == "UNIT" && upb > 1
+        val mult = saleUnitMultiplier(effUnit, isPiece, upb, medicine.stripPacking)
+        val totalPcsAvail = batch.totalPieces(upb)
+        val maxInMode = (totalPcsAvail / mult.coerceAtLeast(1)).coerceAtLeast(0)
+        val basePerUnit = if (effRateMode == "FIXED") {
+            medicine.effectiveFixedUnitRate(batch.sellingPrice)
+        } else {
+            batch.sellingPrice / upb
+        }
+        val unitPrice = basePerUnit * mult
+        val unitCost = (batch.purchasePrice / upb) * mult
+        val targetKey = "${batch.id}_${effUnit}_${effRateMode}"
 
         val role = currentRole.value
         val existing = _cart.value.firstOrNull { it.cartKey == targetKey }
         val nextQty = (existing?.qty ?: 0) + cleanQty
         if (nextQty > maxInMode && !role.canAllowNegativeStock) {
-            val unitWord = if (effectivePieceMode) "pcs" else "packs"
+            val unitWord = effUnit.lowercase()
             emitMsg("Only $maxInMode $unitWord available in batch ${batch.batchNo}")
             return
         }
@@ -399,6 +446,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     if (it.cartKey == targetKey) {
                         it.copy(
                             qty = nextQty,
+                            unitPrice = unitPrice,
                             doseNote = doseNote.ifBlank { it.doseNote },
                             availableQty = maxInMode
                         )
@@ -415,14 +463,16 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                     unitPrice = unitPrice,
                     purchasePrice = unitCost,
                     qty = cleanQty,
-                    isPieceMode = effectivePieceMode,
-                    pcsPerPack = ppp,
-                    doseNote = doseNote
+                    isPieceMode = isPiece,
+                    pcsPerPack = upb,
+                    doseNote = doseNote,
+                    saleUnit = effUnit,
+                    stripPacking = medicine.stripPacking,
+                    rateMode = effRateMode
                 )
             }
         }
-        val unitWord = if (effectivePieceMode) "pcs" else "pack"
-        emitMsg("Added $cleanQty $unitWord • ${medicine.brandName}")
+        emitMsg("Added $cleanQty ${effUnit.lowercase()} ($effRateMode) • ${medicine.brandName}")
     }
 
     fun updateCartQty(cartKey: String, delta: Int) {
@@ -472,6 +522,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         customerName: String,
         customerPhone: String,
         discountAmount: Double,
+        vatPercent: Double,
         cashPaid: Double,
         bkashPaid: Double,
         nagadPaid: Double,
@@ -491,7 +542,10 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 unitPrice = it.unitPrice,
                 isPieceMode = it.isPieceMode,
                 pcsPerPack = it.pcsPerPack,
-                doseNote = it.doseNote
+                doseNote = it.doseNote,
+                saleUnit = it.saleUnit,
+                stripPacking = it.stripPacking,
+                rateMode = it.rateMode
             )
         }
         viewModelScope.launch {
@@ -505,7 +559,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 customerName = resolvedName,
                 customerPhone = customerPhone,
                 discountAmount = discountAmount,
-                vatPercent = 0.0,
+                vatPercent = vatPercent,
                 cashPaid = cashPaid,
                 bkashPaid = bkashPaid,
                 nagadPaid = nagadPaid,
@@ -632,13 +686,133 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         method: String,
         lines: List<PurchaseLineRequest>,
         note: String,
+        discountAmount: Double = 0.0,
         onDone: () -> Unit
     ) {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
-            repo.recordPurchase(actor, supplierId, poNo, paidAmount, method, lines, note)
+            repo.recordPurchase(actor, supplierId, poNo, paidAmount, method, lines, note, discountAmount)
                 .onSuccess { syncManager.schedulePush(); emitMsg("Purchase recorded & stock updated"); onDone() }
                 .onFailure { emitMsg(it.message ?: "Purchase failed") }
+        }
+    }
+
+    fun recordPurchaseDetailed(
+        purchaseDate: Long,
+        supplierId: Long,
+        invoiceNo: String,
+        paidAmount: Double,
+        method: String,
+        lines: List<PurchaseLineRequest>,
+        note: String,
+        discountAmount: Double = 0.0,
+        clientRequestId: String = UUID.randomUUID().toString(),
+        onDone: (Long) -> Unit = {}
+    ) {
+        val actor = currentUser.value ?: return
+        viewModelScope.launch {
+            repo.recordPurchaseDetailed(
+                actor = actor,
+                clientRequestId = clientRequestId,
+                purchaseDate = purchaseDate,
+                supplierId = supplierId,
+                invoiceNo = invoiceNo,
+                paidAmount = paidAmount,
+                paymentMethod = method,
+                lines = lines,
+                note = note,
+                discountAmount = discountAmount
+            ).onSuccess { id ->
+                syncManager.schedulePush()
+                emitMsg("Purchase invoice saved & stock updated")
+                onDone(id)
+            }.onFailure { emitMsg(it.message ?: "Purchase failed") }
+        }
+    }
+
+    fun editPurchaseInvoice(
+        purchaseId: Long,
+        newDate: Long,
+        newInvoiceNo: String,
+        newSupplierId: Long,
+        newPaidAmount: Double,
+        newPaymentMethod: String,
+        newLines: List<PurchaseLineRequest>,
+        newNote: String,
+        newDiscountAmount: Double = 0.0,
+        onDone: () -> Unit = {}
+    ) {
+        val actor = currentUser.value ?: return
+        viewModelScope.launch {
+            repo.editPurchaseInvoice(
+                actor = actor,
+                purchaseId = purchaseId,
+                newDate = newDate,
+                newInvoiceNo = newInvoiceNo,
+                newSupplierId = newSupplierId,
+                newPaidAmount = newPaidAmount,
+                newPaymentMethod = newPaymentMethod,
+                newLines = newLines,
+                newNote = newNote,
+                newDiscountAmount = newDiscountAmount
+            ).onSuccess {
+                syncManager.schedulePush()
+                emitMsg("Purchase invoice updated & stock adjusted")
+                onDone()
+            }.onFailure { emitMsg(it.message ?: "Update failed") }
+        }
+    }
+
+    fun cancelPurchaseInvoice(purchaseId: Long, reason: String, onDone: () -> Unit = {}) {
+        val actor = currentUser.value ?: return
+        viewModelScope.launch {
+            repo.cancelPurchaseInvoice(actor, purchaseId, reason)
+                .onSuccess {
+                    syncManager.schedulePush()
+                    emitMsg("Purchase invoice cancelled & stock reversed")
+                    onDone()
+                }
+                .onFailure { emitMsg(it.message ?: "Cancel failed") }
+        }
+    }
+
+    fun processDetailedPurchaseReturn(
+        originalPurchaseId: Long,
+        returnInvoiceNo: String,
+        returnDate: Long,
+        reason: String,
+        lines: List<PurchaseReturnLineRequest>,
+        onDone: () -> Unit = {}
+    ) {
+        val actor = currentUser.value ?: return
+        viewModelScope.launch {
+            repo.processDetailedPurchaseReturn(
+                actor = actor,
+                originalPurchaseId = originalPurchaseId,
+                returnInvoiceNo = returnInvoiceNo,
+                returnDate = returnDate,
+                reason = reason,
+                lines = lines
+            ).onSuccess {
+                syncManager.schedulePush()
+                emitMsg("Purchase return saved & batch stock reduced")
+                onDone()
+            }.onFailure { emitMsg(it.message ?: "Purchase return failed") }
+        }
+    }
+
+    fun loadPurchaseDetails(purchaseId: Long, onLoaded: (PurchaseDetailsData?) -> Unit) {
+        viewModelScope.launch {
+            onLoaded(repo.getPurchaseDetails(purchaseId))
+        }
+    }
+
+    fun processPurchaseReturn(purchaseId: Long, reason: String) {
+        val actor = currentUser.value ?: return
+        viewModelScope.launch {
+            repo.processPurchaseReturn(actor, purchaseId, reason)
+                .onSuccess { syncManager.schedulePush(); emitMsg("Purchase return processed & stock adjusted") }
+                .onFailure { emitMsg(it.message ?: "Purchase return failed") }
         }
     }
 

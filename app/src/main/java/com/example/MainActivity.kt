@@ -101,12 +101,17 @@ private fun MediDeskRoot(vm: MainViewModel) {
                 val suppliers by vm.suppliers.collectAsStateWithLifecycle()
                 val sales by vm.sales.collectAsStateWithLifecycle()
                 val purchases by vm.purchases.collectAsStateWithLifecycle()
+                val purchaseItems by vm.purchaseItems.collectAsStateWithLifecycle()
+                val purchaseReturns by vm.purchaseReturns.collectAsStateWithLifecycle()
+                val purchaseReturnItems by vm.purchaseReturnItems.collectAsStateWithLifecycle()
+                val batches by vm.batches.collectAsStateWithLifecycle()
                 val expenses by vm.expenses.collectAsStateWithLifecycle()
                 val payments by vm.payments.collectAsStateWithLifecycle()
                 val ledger by vm.stockLedger.collectAsStateWithLifecycle()
                 val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
                 val users by vm.users.collectAsStateWithLifecycle()
                 val cart by vm.cart.collectAsStateWithLifecycle()
+                val posRateMode by vm.posRateMode.collectAsStateWithLifecycle()
                 val today by vm.todayFinancials.collectAsStateWithLifecycle()
                 val monthly by vm.monthlyFinancials.collectAsStateWithLifecycle()
                 val yearly by vm.yearlyFinancials.collectAsStateWithLifecycle()
@@ -179,17 +184,19 @@ private fun MediDeskRoot(vm: MainViewModel) {
                                     medicines = medicinesWithStock,
                                     customers = customers,
                                     cart = cart,
+                                    posRateMode = posRateMode,
+                                    onPosRateModeChange = vm::setPosRateMode,
                                     openScannerInitially = openScanner,
                                     onScannerHandled = { vm.requestOpenScanner(false) },
                                     onBarcodeScanned = vm::addToCartByBarcode,
-                                    onAddBatch = { med, b, qty, isPiece, doseNote ->
-                                        vm.addBatchToCart(med, b, qty, isPiece, doseNote)
+                                    onAddBatch = { med, b, qty, saleUnit, rateMode, doseNote ->
+                                        vm.addBatchToCart(med, b, qty, saleUnit, rateMode, doseNote)
                                     },
                                     onUpdateQty = vm::updateCartQty,
                                     onSetQty = vm::setCartQty,
                                     onClearCart = vm::clearCart,
-                                    onCheckout = { c, cName, cPhone, totalDisc, cash, bk, ng, ov, note ->
-                                        vm.checkoutSale(c, cName, cPhone, totalDisc, cash, bk, ng, ov, note) {}
+                                    onCheckout = { c, cName, cPhone, totalDisc, vatPct, cash, bk, ng, ov, note ->
+                                        vm.checkoutSale(c, cName, cPhone, totalDisc, vatPct, cash, bk, ng, ov, note) {}
                                     }
                                 )
                                 AppTab.INVENTORY -> InventoryScreen(
@@ -254,13 +261,40 @@ private fun MediDeskRoot(vm: MainViewModel) {
                                         onOpenReceipt = vm::openReceiptForSale,
                                         onProcessReturn = vm::processReturn
                                     )
-                                    MoreSection.PURCHASES -> PurchasesScreen(
+                                    MoreSection.PURCHASES -> PurchaseModuleScreen(
                                         role = role,
+                                        settings = settings,
                                         purchases = purchases,
+                                        purchaseItems = purchaseItems,
+                                        purchaseReturns = purchaseReturns,
+                                        purchaseReturnItems = purchaseReturnItems,
                                         suppliers = suppliers,
                                         medicines = medicines,
+                                        batches = batches,
                                         onBack = { moreSection = MoreSection.HUB },
-                                        onRecordPurchase = vm::recordPurchase
+                                        onCreatePurchase = { date, supId, invNo, paid, method, lines, note, disc, onDone ->
+                                            vm.recordPurchaseDetailed(date, supId, invNo, paid, method, lines, note, disc, onDone = onDone)
+                                        },
+                                        onEditPurchase = vm::editPurchaseInvoice,
+                                        onCancelPurchase = vm::cancelPurchaseInvoice,
+                                        onProcessReturn = vm::processDetailedPurchaseReturn,
+                                        onPrintInvoiceA4 = { details ->
+                                            val activity = context.findActivity()
+                                            if (activity != null) {
+                                                vm.exportManager.printPurchaseInvoiceA4(activity, details, settings)
+                                            } else {
+                                                vm.exportManager.sharePurchaseInvoicePdf(details, settings)
+                                            }
+                                        },
+                                        onShareInvoicePdf = { details ->
+                                            vm.exportManager.sharePurchaseInvoicePdf(details, settings)
+                                        },
+                                        onExportReportPdf = { title, period, summary, rows ->
+                                            vm.exportManager.sharePurchaseReportPdf(title, period, settings, summary, rows)
+                                        },
+                                        onExportReportCsv = { title, period, headers, rows ->
+                                            vm.exportManager.sharePurchaseReportCsv(title, period, headers, rows)
+                                        }
                                     )
                                     MoreSection.PARTIES -> PartiesScreen(
                                         customers = customers,

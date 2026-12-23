@@ -24,16 +24,17 @@
 
                 <DataGrid x:Name="GridMedicines" Grid.Row="1" SelectionChanged="GridMedicines_SelectionChanged">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Brand" Binding="{Binding BrandName}" Width="140"/>
+                        <DataGridTextColumn Header="Brand" Binding="{Binding BrandName}" Width="130"/>
                         <DataGridTextColumn Header="Generic" Binding="{Binding GenericName}" Width="*"/>
-                        <DataGridTextColumn Header="Form" Binding="{Binding DosageForm}" Width="82"/>
-                        <DataGridTextColumn Header="Rack" Binding="{Binding RackNo}" Width="60"/>
-                        <DataGridTextColumn Header="Unit" Binding="{Binding UnitLabel}" Width="82"/>
-                        <DataGridTextColumn Header="Stock" Binding="{Binding StockSummary}" Width="74"/>
-                        <DataGridTextColumn Header="Unit Rate" Binding="{Binding UnitRateDisplay}" Width="88"/>
-                        <DataGridTextColumn Header="Box MRP" Binding="{Binding DefaultSellPrice, StringFormat='Tk {0:0.00}'}" Width="82"/>
-                        <DataGridTextColumn Header="Nearest Exp" Binding="{Binding NearestExpiry}" Width="92"/>
-                        <DataGridTextColumn Header="Status" Binding="{Binding StatusLabel}" Width="82"/>
+                        <DataGridTextColumn Header="Form" Binding="{Binding DosageForm}" Width="74"/>
+                        <DataGridTextColumn Header="Rack" Binding="{Binding RackNo}" Width="54"/>
+                        <DataGridTextColumn Header="Units/Box" Binding="{Binding UnitsPerBox}" Width="66"/>
+                        <DataGridTextColumn Header="Stock" Binding="{Binding StockSummary}" Width="72"/>
+                        <DataGridTextColumn Header="Fixed Rate" Binding="{Binding FixedRateDisplay}" Width="84"/>
+                        <DataGridTextColumn Header="Box MRP" Binding="{Binding DefaultSellPrice, StringFormat='Tk {0:0.00}'}" Width="80"/>
+                        <DataGridTextColumn Header="Nearest Exp" Binding="{Binding NearestExpiry}" Width="88"/>
+                        <DataGridTextColumn Header="Med Status" Binding="{Binding MedStatus}" Width="74"/>
+                        <DataGridTextColumn Header="Alert" Binding="{Binding StatusLabel}" Width="78"/>
                     </DataGrid.Columns>
                 </DataGrid>
 

@@ -49,7 +49,15 @@
                 <StackPanel>
                     <TextBlock Text="Cloud Sync (Firebase Realtime Database)" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
                     <TextBlock x:Name="TxtSyncStatus" Text="Status: Ready" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                    <TextBlock x:Name="TxtSyncMeta" Text="Project: chat-881cc (/medidesk) • Last sync: Never" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                    <TextBlock x:Name="TxtSyncMeta" Text="Project: chat-881cc (/medidesk) • Last sync: Never" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                    <Border x:Name="PnlRulesHelp" Visibility="Collapsed" Background="#FEF2F2" BorderBrush="#FCA5A5" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="Firebase Console → Realtime Database → Rules-এ এই rule টি publish করুন:" FontWeight="SemiBold" Foreground="#B91C1C" Margin="0,0,0,4"/>
+                            <TextBox IsReadOnly="True" AcceptsReturn="True" FontFamily="Consolas" FontSize="11" Background="#FFFFFF" Margin="0,0,0,6"
+                                     Text="{}{&#x0a;  &quot;rules&quot;: {&#x0a;    &quot;medidesk&quot;: {&#x0a;      &quot;.read&quot;: true,&#x0a;      &quot;.write&quot;: true&#x0a;    }&#x0a;  }&#x0a;}"/>
+                            <Button x:Name="BtnCopyRules" Content="Copy Rules" Style="{StaticResource OutlineButton}" Width="120" HorizontalAlignment="Left" Click="BtnCopyRules_Click"/>
+                        </StackPanel>
+                    </Border>
                     <StackPanel Orientation="Horizontal">
                         <Button x:Name="BtnPushCloud" Content="Push to Cloud Now" Style="{StaticResource PrimaryButton}" Margin="0,0,10,0" Click="BtnPushCloud_Click"/>
                         <Button x:Name="BtnPullCloud" Content="Pull from Cloud Now" Style="{StaticResource OutlineButton}" Click="BtnPullCloud_Click"/>

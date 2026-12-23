@@ -17,7 +17,7 @@
                     </StackPanel>
                     <StackPanel Margin="0,0,10,0">
                         <TextBlock Text="Medicine" FontSize="12" Style="{StaticResource MutedText}"/>
-                        <ComboBox x:Name="CmbMedicine" Height="34"/>
+                        <ComboBox x:Name="CmbMedicine" Height="34" SelectionChanged="CmbMedicine_SelectionChanged"/>
                     </StackPanel>
                     <StackPanel Margin="0,0,10,0">
                         <TextBlock Text="Batch No" FontSize="12" Style="{StaticResource MutedText}"/>
@@ -28,40 +28,69 @@
                         <TextBox x:Name="TxtExpiry" Style="{StaticResource ModernTextBox}" Height="34"/>
                     </StackPanel>
                 </UniformGrid>
-                <UniformGrid Columns="5">
+                <UniformGrid Columns="6" Margin="0,0,0,8">
                     <StackPanel Margin="0,0,10,0">
-                        <TextBlock Text="Qty (Packs)" FontSize="12" Style="{StaticResource MutedText}"/>
-                        <TextBox x:Name="TxtQty" Text="20" Style="{StaticResource ModernTextBox}" Height="34"/>
+                        <TextBlock Text="Box Qty" FontSize="12" Style="{StaticResource MutedText}"/>
+                        <TextBox x:Name="TxtQty" Text="10" Style="{StaticResource ModernTextBox}" Height="34" TextChanged="PurchaseField_Changed"/>
                     </StackPanel>
                     <StackPanel Margin="0,0,10,0">
-                        <TextBlock Text="Buy Price / Pack" FontSize="12" Style="{StaticResource MutedText}"/>
-                        <TextBox x:Name="TxtBuy" Text="50" Style="{StaticResource ModernTextBox}" Height="34"/>
+                        <TextBlock Text="Units / Box" FontSize="12" Style="{StaticResource MutedText}"/>
+                        <TextBox x:Name="TxtUnitsPerBox" Text="10" Style="{StaticResource ModernTextBox}" Height="34" TextChanged="PurchaseField_Changed"/>
                     </StackPanel>
                     <StackPanel Margin="0,0,10,0">
-                        <TextBlock Text="Sell Price / Pack" FontSize="12" Style="{StaticResource MutedText}"/>
-                        <TextBox x:Name="TxtSell" Text="70" Style="{StaticResource ModernTextBox}" Height="34"/>
+                        <TextBlock Text="Buy / Box (Tk)" FontSize="12" Style="{StaticResource MutedText}"/>
+                        <TextBox x:Name="TxtBuy" Text="0" Style="{StaticResource ModernTextBox}" Height="34" TextChanged="PurchaseField_Changed"/>
                     </StackPanel>
                     <StackPanel Margin="0,0,10,0">
-                        <TextBlock Text="Paid Now (Tk)" FontSize="12" Style="{StaticResource MutedText}"/>
-                        <TextBox x:Name="TxtPaid" Text="1000" Style="{StaticResource ModernTextBox}" Height="34"/>
+                        <TextBlock Text="MRP / Box (Tk)" FontSize="12" Style="{StaticResource MutedText}"/>
+                        <TextBox x:Name="TxtMrp" Text="0" Style="{StaticResource ModernTextBox}" Height="34" TextChanged="PurchaseField_Changed"/>
                     </StackPanel>
-                    <Button Content="Record Purchase" Style="{StaticResource PrimaryButton}" Height="34" VerticalAlignment="Bottom" Click="BtnRecord_Click"/>
+                    <StackPanel Margin="0,0,10,0">
+                        <TextBlock Text="Sale / Box (Tk)" FontSize="12" Style="{StaticResource MutedText}"/>
+                        <TextBox x:Name="TxtSell" Text="0" Style="{StaticResource ModernTextBox}" Height="34" TextChanged="PurchaseField_Changed"/>
+                    </StackPanel>
+                    <StackPanel>
+                        <TextBlock Text="Discount (Tk)" FontSize="12" Style="{StaticResource MutedText}"/>
+                        <TextBox x:Name="TxtDiscount" Text="0" Style="{StaticResource ModernTextBox}" Height="34" TextChanged="PurchaseField_Changed"/>
+                    </StackPanel>
                 </UniformGrid>
+                <Grid>
+                    <TextBlock x:Name="TxtCalcSummary" Text="Auto Per-Unit Buy: Tk 0.00  |  Net Total: Tk 0.00"
+                               FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <TextBlock Text="Paid Now (Tk):" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0" Style="{StaticResource MutedText}"/>
+                        <TextBox x:Name="TxtPaid" Text="0" Width="110" Style="{StaticResource ModernTextBox}" Height="34" Margin="0,0,10,0"/>
+                        <Button Content="Save Purchase Invoice" Style="{StaticResource PrimaryButton}" Height="34" Click="BtnRecord_Click"/>
+                    </StackPanel>
+                </Grid>
             </StackPanel>
         </Border>
 
         <Border Grid.Row="1" Style="{StaticResource CardBorder}">
-            <DataGrid x:Name="GridPurchases">
-                <DataGrid.Columns>
-                    <DataGridTextColumn Header="PO No" Binding="{Binding InvoiceNo}" Width="110"/>
-                    <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="170"/>
-                    <DataGridTextColumn Header="Supplier" Binding="{Binding SupplierName}" Width="*"/>
-                    <DataGridTextColumn Header="Total" Binding="{Binding TotalAmount, StringFormat='Tk {0:0.00}'}" Width="115"/>
-                    <DataGridTextColumn Header="Paid" Binding="{Binding PaidAmount, StringFormat='Tk {0:0.00}'}" Width="115"/>
-                    <DataGridTextColumn Header="Due" Binding="{Binding DueAmount, StringFormat='Tk {0:0.00}'}" Width="110"/>
-                    <DataGridTextColumn Header="Staff" Binding="{Binding CreatedBy}" Width="140"/>
-                </DataGrid.Columns>
-            </DataGrid>
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid Grid.Row="0" Margin="0,0,0,8">
+                    <TextBlock Text="Purchase Invoices" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                    <Button x:Name="BtnReturnPurchase" Content="Return Selected Purchase" Style="{StaticResource OutlineButton}"
+                            HorizontalAlignment="Right" Padding="12,5" Click="BtnReturnPurchase_Click"/>
+                </Grid>
+                <DataGrid x:Name="GridPurchases" Grid.Row="1">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="PO No" Binding="{Binding InvoiceNo}" Width="105"/>
+                        <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="155"/>
+                        <DataGridTextColumn Header="Supplier" Binding="{Binding SupplierName}" Width="*"/>
+                        <DataGridTextColumn Header="Discount" Binding="{Binding DiscountAmount, StringFormat='Tk {0:0.00}'}" Width="90"/>
+                        <DataGridTextColumn Header="Net Total" Binding="{Binding TotalAmount, StringFormat='Tk {0:0.00}'}" Width="105"/>
+                        <DataGridTextColumn Header="Paid" Binding="{Binding PaidAmount, StringFormat='Tk {0:0.00}'}" Width="100"/>
+                        <DataGridTextColumn Header="Due" Binding="{Binding DueAmount, StringFormat='Tk {0:0.00}'}" Width="95"/>
+                        <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="90"/>
+                        <DataGridTextColumn Header="Staff" Binding="{Binding CreatedBy}" Width="120"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </Grid>
         </Border>
     </Grid>
 </UserControl>

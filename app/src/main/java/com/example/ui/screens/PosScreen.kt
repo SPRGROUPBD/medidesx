@@ -54,10 +54,12 @@ fun PosScreen(
     medicines: List<MedicineWithStock>,
     customers: List<Customer>,
     cart: List<CartItem>,
+    posRateMode: String,
+    onPosRateModeChange: (String) -> Unit,
     openScannerInitially: Boolean,
     onScannerHandled: () -> Unit,
     onBarcodeScanned: (String) -> Boolean,
-    onAddBatch: (Medicine, MedicineBatch, qty: Int, isPieceMode: Boolean, doseNote: String) -> Unit,
+    onAddBatch: (Medicine, MedicineBatch, qty: Int, saleUnit: String, rateMode: String, doseNote: String) -> Unit,
     onUpdateQty: (cartKey: String, delta: Int) -> Unit,
     onSetQty: (cartKey: String, exactQty: Int) -> Unit,
     onClearCart: () -> Unit,
@@ -66,6 +68,7 @@ fun PosScreen(
         customerName: String,
         customerPhone: String,
         totalDiscount: Double,
+        vatPercent: Double,
         cash: Double,
         bkash: Double,
         nagad: Double,
@@ -197,8 +200,27 @@ fun PosScreen(
                             )
                         }
                     }
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = posRateMode == "FIXED",
+                            onClick = { onPosRateModeChange("FIXED") },
+                            shape = SegmentedButtonDefaults.itemShape(0, 2),
+                            modifier = Modifier.testTag("pos_mode_fixed_btn")
+                        ) {
+                            Text("Fixed Rate", maxLines = 1)
+                        }
+                        SegmentedButton(
+                            selected = posRateMode == "BATCH",
+                            onClick = { onPosRateModeChange("BATCH") },
+                            shape = SegmentedButtonDefaults.itemShape(1, 2),
+                            modifier = Modifier.testTag("pos_mode_batch_btn")
+                        ) {
+                            Text("Batch Wise", maxLines = 1)
+                        }
+                    }
                     Text(
-                        s.usbHint,
+                        if (posRateMode == "FIXED") "Fixed Sale Rate • uses medicine's fixed per-unit price"
+                        else "Batch Wise Rate • uses selected batch's sale price",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -219,10 +241,15 @@ fun PosScreen(
                 ) {
                     items(filtered, key = { it.medicine.id }) { mws ->
                         val med = mws.medicine
-                        val ppp = parsePcsPerPack(med.unitLabel)
+                        val ppp = med.effectiveUnitsPerBox()
+                        val isInactive = med.status.equals("INACTIVE", ignoreCase = true)
                         val primaryBatch = mws.batches.firstOrNull { it.expiryDate >= todayIso && it.totalPieces(ppp) > 0 }
                         val sellPrice = primaryBatch?.sellingPrice ?: mws.batches.firstOrNull()?.sellingPrice ?: 0.0
-                        val perPcPrice = if (ppp > 1) sellPrice / ppp else sellPrice
+                        val perPcPrice = if (posRateMode == "FIXED") {
+                            med.effectiveFixedUnitRate(sellPrice)
+                        } else {
+                            if (ppp > 1) sellPrice / ppp else sellPrice
+                        }
 
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
@@ -230,7 +257,7 @@ fun PosScreen(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedMedForQty = mws }
+                                .clickable(enabled = !isInactive) { selectedMedForQty = mws }
                                 .testTag("pos_med_${med.id}")
                         ) {
                             Row(
@@ -297,6 +324,9 @@ fun PosScreen(
                                         if (ppp > 1) {
                                             StatusPill("${formatTaka(perPcPrice)}/${s.pcsShort}", StatusInfo, StatusInfoBg)
                                         }
+                                        if (isInactive) {
+                                            StatusPill("INACTIVE", StatusDanger, StatusDangerBg)
+                                        }
                                         if (mws.hasExpiredBatch) {
                                             StatusPill(s.expired, StatusDanger, StatusDangerBg)
                                         }
@@ -307,10 +337,10 @@ fun PosScreen(
                                         formatTaka(perPcPrice),
                                         fontFamily = MonoFontFamily,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = if (isInactive) StatusDanger else MaterialTheme.colorScheme.primary
                                     )
                                     Text(
-                                        if (ppp > 1) "/${s.pcsShort} • Box ${formatTaka(sellPrice)}" else med.unitLabel,
+                                        "${if (posRateMode == "FIXED") "Fixed" else "Batch"}/u",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -390,10 +420,11 @@ fun PosScreen(
         QuantityAndCourseDialog(
             role = role,
             mws = mws,
+            initialRateMode = posRateMode,
             todayIso = todayIso,
             onDismiss = { selectedMedForQty = null },
-            onAdd = { batch, qty, isPiece, doseNote ->
-                onAddBatch(mws.medicine, batch, qty, isPiece, doseNote)
+            onAdd = { batch, qty, saleUnit, rateMode, doseNote ->
+                onAddBatch(mws.medicine, batch, qty, saleUnit, rateMode, doseNote)
                 selectedMedForQty = null
             }
         )
@@ -413,7 +444,12 @@ fun PosScreen(
                     Text("${s.cart} ($cartLineCount)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     cart.forEach { item ->
                         var editingLineQty by remember(item.cartKey) { mutableStateOf(false) }
-                        val unitText = if (item.isPieceMode) s.pcsShort else s.stripShort
+                        val unitText = when (item.saleUnit.uppercase()) {
+                            "UNIT" -> "unit"
+                            "STRIP" -> "strip"
+                            "BOX" -> "box"
+                            else -> if (item.isPieceMode) s.pcsShort else s.stripShort
+                        }
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = RoundedCornerShape(14.dp),
@@ -427,7 +463,7 @@ fun PosScreen(
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(item.medicineName, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        "${item.batchNo} • ${formatTaka(item.unitPrice)}/$unitText",
+                                        "${item.batchNo} • ${formatTaka(item.unitPrice)}/$unitText • ${item.rateMode}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -517,8 +553,8 @@ fun PosScreen(
             cart = cart,
             customers = customers,
             onDismiss = { showCheckout = false },
-            onConfirm = { cust, cName, cPhone, totalDisc, cash, bkash, nagad, overrideNeg, note ->
-                onCheckout(cust, cName, cPhone, totalDisc, cash, bkash, nagad, overrideNeg, note)
+            onConfirm = { cust, cName, cPhone, totalDisc, vatPct, cash, bkash, nagad, overrideNeg, note ->
+                onCheckout(cust, cName, cPhone, totalDisc, vatPct, cash, bkash, nagad, overrideNeg, note)
                 showCheckout = false
             }
         )
@@ -529,14 +565,16 @@ fun PosScreen(
 private fun QuantityAndCourseDialog(
     role: UserRole,
     mws: MedicineWithStock,
+    initialRateMode: String,
     todayIso: String,
     onDismiss: () -> Unit,
-    onAdd: (MedicineBatch, qty: Int, isPieceMode: Boolean, doseNote: String) -> Unit
+    onAdd: (MedicineBatch, qty: Int, saleUnit: String, rateMode: String, doseNote: String) -> Unit
 ) {
     val s = LocalAppStrings.current
     val isBn = s.language == AppLanguage.BN
     val med = mws.medicine
-    val ppp = parsePcsPerPack(med.unitLabel)
+    val ppp = med.effectiveUnitsPerBox()
+    val hasStrip = parseStripSize(med.stripPacking) > 0 || ppp > 10
     val supportsPiece = ppp > 1
 
     val sellableBatches = remember(mws, todayIso) {
@@ -546,20 +584,23 @@ private fun QuantityAndCourseDialog(
         mutableStateOf(sellableBatches.firstOrNull() ?: mws.batches.firstOrNull())
     }
 
-    // Default to Piece mode for tablets/capsules so 2/5/10 pcs and 3/7/15/30 day courses work immediately!
-    var isPieceMode by remember(med.id) { mutableStateOf(supportsPiece) }
+    var rateMode by remember(med.id) { mutableStateOf(if (initialRateMode.equals("BATCH", true)) "BATCH" else "FIXED") }
+    var saleUnit by remember(med.id) { mutableStateOf(if (supportsPiece) "UNIT" else "BOX") }
+    val isPieceMode = saleUnit == "UNIT"
     var qtyText by remember(med.id) { mutableStateOf("1") }
     var selectedDays by remember(med.id) { mutableStateOf<Int?>(null) }
     var dosePerDay by remember(med.id) { mutableIntStateOf(1) }
 
     val qty = qtyText.toIntOrNull()?.coerceAtLeast(0) ?: 0
-    val unitPrice = remember(selectedBatch, isPieceMode, ppp) {
+    val mult = saleUnitMultiplier(saleUnit, isPieceMode, ppp, med.stripPacking)
+    val unitPrice = remember(selectedBatch, saleUnit, rateMode, ppp) {
         val b = selectedBatch ?: return@remember 0.0
-        if (isPieceMode && supportsPiece) b.sellingPrice / ppp else b.sellingPrice
+        val base = if (rateMode == "FIXED") med.effectiveFixedUnitRate(b.sellingPrice) else b.sellingPrice / ppp
+        base * mult
     }
-    val maxAvail = remember(selectedBatch, isPieceMode, ppp) {
+    val maxAvail = remember(selectedBatch, saleUnit, ppp) {
         val b = selectedBatch ?: return@remember 0
-        if (isPieceMode && supportsPiece) b.totalPieces(ppp) else b.availableQty
+        (b.totalPieces(ppp) / mult.coerceAtLeast(1)).coerceAtLeast(0)
     }
     val totalPrice = unitPrice * qty
     val isBatchExpired = selectedBatch?.let { it.expiryDate < todayIso } ?: true
@@ -672,27 +713,55 @@ private fun QuantityAndCourseDialog(
                     }
                 }
 
-                // Unit Mode Toggle (Piece vs Strip/Pack)
+                // Rate Mode Toggle (Fixed Rate vs Batch Wise)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = rateMode == "FIXED",
+                        onClick = { rateMode = "FIXED" },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                        modifier = Modifier.testTag("dlg_rate_fixed_btn")
+                    ) {
+                        Text("Fixed Rate", maxLines = 1)
+                    }
+                    SegmentedButton(
+                        selected = rateMode == "BATCH",
+                        onClick = { rateMode = "BATCH" },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        modifier = Modifier.testTag("dlg_rate_batch_btn")
+                    ) {
+                        Text("Batch Wise", maxLines = 1)
+                    }
+                }
+
+                // Unit / Strip / Box Toggle
                 if (supportsPiece) {
+                    val unitCount = if (hasStrip) 3 else 2
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         SegmentedButton(
-                            selected = isPieceMode,
-                            onClick = { isPieceMode = true },
-                            shape = SegmentedButtonDefaults.itemShape(0, 2),
-                            modifier = Modifier.testTag("mode_piece_btn")
+                            selected = saleUnit == "UNIT",
+                            onClick = { saleUnit = "UNIT" },
+                            shape = SegmentedButtonDefaults.itemShape(0, unitCount),
+                            modifier = Modifier.testTag("mode_unit_btn")
                         ) {
-                            Text("${s.pieceMode} (${formatTaka((selectedBatch?.sellingPrice ?: 0.0) / ppp)})", maxLines = 1)
+                            Text("Unit", maxLines = 1)
+                        }
+                        if (hasStrip) {
+                            SegmentedButton(
+                                selected = saleUnit == "STRIP",
+                                onClick = { saleUnit = "STRIP"; selectedDays = null },
+                                shape = SegmentedButtonDefaults.itemShape(1, unitCount),
+                                modifier = Modifier.testTag("mode_strip_btn")
+                            ) {
+                                Text("Strip", maxLines = 1)
+                            }
                         }
                         SegmentedButton(
-                            selected = !isPieceMode,
-                            onClick = {
-                                isPieceMode = false
-                                selectedDays = null
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(1, 2),
-                            modifier = Modifier.testTag("mode_pack_btn")
+                            selected = saleUnit == "BOX",
+                            onClick = { saleUnit = "BOX"; selectedDays = null },
+                            shape = SegmentedButtonDefaults.itemShape(unitCount - 1, unitCount),
+                            modifier = Modifier.testTag("mode_box_btn")
                         ) {
-                            Text("${s.packMode} (${formatTaka(selectedBatch?.sellingPrice ?: 0.0)})", maxLines = 1)
+                            Text("Box", maxLines = 1)
                         }
                     }
                 }
@@ -784,7 +853,7 @@ private fun QuantityAndCourseDialog(
                                 FilterChip(
                                     selected = selectedDays == days,
                                     onClick = {
-                                        isPieceMode = true
+                                        saleUnit = "UNIT"
                                         selectedDays = days
                                         qtyText = (days * dosePerDay).toString()
                                     },
@@ -804,7 +873,7 @@ private fun QuantityAndCourseDialog(
                                     onClick = {
                                         dosePerDay = d
                                         val curDays = selectedDays ?: 1
-                                        isPieceMode = true
+                                        saleUnit = "UNIT"
                                         selectedDays = curDays
                                         qtyText = (curDays * d).toString()
                                     },
@@ -830,14 +899,14 @@ private fun QuantityAndCourseDialog(
                         Column {
                             Text(
                                 if (exceedsStock) "Only $maxAvail available!"
-                                else if (doseNote.isNotBlank()) "$doseNote • $qty ${s.pcsShort}"
-                                else "$qty ${if (isPieceMode && supportsPiece) s.pcsShort else s.stripShort} × ${formatTaka(unitPrice)}",
+                                else "${if (rateMode == "FIXED") "Fixed" else "Batch"} Rate: ${formatTaka(unitPrice)} / ${saleUnit.lowercase()}" +
+                                    (if (doseNote.isNotBlank()) " • $doseNote" else ""),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (exceedsStock) StatusDanger else MaterialTheme.colorScheme.onPrimaryContainer,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                "${s.availableLabel}: $maxAvail ${if (isPieceMode && supportsPiece) s.pcsShort else s.stripShort}",
+                                "${s.availableLabel}: $maxAvail ${saleUnit.lowercase()}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -856,7 +925,7 @@ private fun QuantityAndCourseDialog(
                     enabled = canConfirm,
                     onClick = {
                         selectedBatch?.let { b ->
-                            onAdd(b, qty, isPieceMode && supportsPiece, doseNote)
+                            onAdd(b, qty, saleUnit, rateMode, doseNote)
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -882,12 +951,13 @@ private fun CheckoutDialog(
     cart: List<CartItem>,
     customers: List<Customer>,
     onDismiss: () -> Unit,
-    onConfirm: (Customer?, String, String, Double, Double, Double, Double, Boolean, String) -> Unit
+    onConfirm: (Customer?, String, String, Double, Double, Double, Double, Double, Boolean, String) -> Unit
 ) {
     val s = LocalAppStrings.current
     val subtotal = cart.sumOf { it.lineTotal }
     var discPctStr by remember { mutableStateOf("0") }
     var flatDiscStr by remember { mutableStateOf("0") }
+    var vatPctStr by remember { mutableStateOf(if (settings.defaultVatPercent > 0) "%.2f".format(settings.defaultVatPercent).trimEnd('0').trimEnd('.') else "0") }
     var selectedCustomer by remember { mutableStateOf<Customer?>(null) }
     var customerNameInput by remember { mutableStateOf("") }
     var customerPhoneInput by remember { mutableStateOf("") }
@@ -895,9 +965,12 @@ private fun CheckoutDialog(
 
     val discPct = discPctStr.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
     val flatDisc = flatDiscStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val vatPct = vatPctStr.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
     val pctDiscAmt = subtotal * (discPct / 100.0)
     val totalDiscount = (pctDiscAmt + flatDisc).coerceIn(0.0, subtotal)
-    val netTotal = (subtotal - totalDiscount).coerceAtLeast(0.0)
+    val taxable = (subtotal - totalDiscount).coerceAtLeast(0.0)
+    val vatAmount = taxable * (vatPct / 100.0)
+    val netTotal = (taxable + vatAmount).coerceAtLeast(0.0)
 
     var cashStr by remember { mutableStateOf("%.0f".format(netTotal)) }
     var bkashStr by remember { mutableStateOf("0") }
@@ -1009,6 +1082,14 @@ private fun CheckoutDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f).testTag("checkout_flat_discount_input")
                     )
+                    OutlinedTextField(
+                        value = vatPctStr,
+                        onValueChange = { vatPctStr = it },
+                        label = { Text("VAT %") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(0.8f).testTag("checkout_vat_pct_input")
+                    )
                 }
 
                 Surface(
@@ -1025,6 +1106,12 @@ private fun CheckoutDialog(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(s.discount, style = MaterialTheme.typography.bodySmall, color = StatusDanger)
                                 Text("-${formatTaka(totalDiscount)}", fontFamily = MonoFontFamily, style = MaterialTheme.typography.bodySmall, color = StatusDanger)
+                            }
+                        }
+                        if (vatAmount > 0.009) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("VAT (${"%.1f".format(vatPct)}%)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("+${formatTaka(vatAmount)}", fontFamily = MonoFontFamily, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
@@ -1106,6 +1193,7 @@ private fun CheckoutDialog(
                                 customerNameInput.trim(),
                                 customerPhoneInput.trim(),
                                 totalDiscount,
+                                vatPct,
                                 cash,
                                 bkash,
                                 nagad,
