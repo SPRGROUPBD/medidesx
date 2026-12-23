@@ -273,6 +273,7 @@ public class SyncStateFile
 {
     public string DeviceId { get; set; } = "";
     public long LastAppliedAt { get; set; }
+    public bool HasPendingLocalChanges { get; set; }
 }
 
 public sealed class SafeDoubleConverter : JsonConverter<double>
@@ -312,7 +313,10 @@ public class FirebaseSyncService : IDisposable
     private CancellationTokenSource? _pushCts;
     private string _deviceId = "";
     private long _lastAppliedAt;
+    private string _lastRemoteEtag = "";
     private volatile bool _isApplyingRemote;
+    private volatile bool _isPushing;
+    private volatile bool _hasPendingLocalChanges;
     private long _permissionBlockedUntilMs;
 
     private bool IsPermissionBackoffActive() => PharmacyHelpers.NowMs() < Interlocked.Read(ref _permissionBlockedUntilMs);
@@ -359,6 +363,7 @@ public class FirebaseSyncService : IDisposable
                 {
                     _deviceId = st.DeviceId;
                     _lastAppliedAt = st.LastAppliedAt;
+                    _hasPendingLocalChanges = st.HasPendingLocalChanges;
                 }
             }
         }
@@ -378,7 +383,8 @@ public class FirebaseSyncService : IDisposable
             File.WriteAllText(_statePath, JsonSerializer.Serialize(new SyncStateFile
             {
                 DeviceId = _deviceId,
-                LastAppliedAt = _lastAppliedAt
+                LastAppliedAt = _lastAppliedAt,
+                HasPendingLocalChanges = _hasPendingLocalChanges
             }));
         }
         catch { }
@@ -409,7 +415,10 @@ public class FirebaseSyncService : IDisposable
 
     public void SchedulePush()
     {
-        if (_isApplyingRemote || IsPermissionBackoffActive()) return;
+        if (_isApplyingRemote) return;
+        _hasPendingLocalChanges = true;
+        SaveState();
+        if (IsPermissionBackoffActive()) return;
         lock (_pushLock)
         {
             _pushCts?.Cancel();
@@ -431,22 +440,13 @@ public class FirebaseSyncService : IDisposable
     {
         try
         {
-            var meta = await FetchMetaAsync(ct);
-            if (meta != null && meta.LastUpdatedAt > _lastAppliedAt)
+            if (_hasPendingLocalChanges)
             {
-                await PullNowAsync(ct);
+                await PushAllNowAsync(ct, isManual: false);
+                return;
             }
-            else if (meta == null || meta.LastUpdatedAt == 0)
-            {
-                if (HasLocalData())
-                    await PushAllNowAsync(ct, isManual: false);
-                else
-                    SetStatus(SyncStateKind.Synced, "Connected to Firebase");
-            }
-            else
-            {
-                SetStatus(SyncStateKind.Synced, "Up to date");
-            }
+            // Always reconcile with Firebase on launch so Console deletes are reflected immediately
+            await CheckRemoteChangesAsync(ct, forceIgnoreEtag: true);
         }
         catch (HttpRequestException)
         {
@@ -459,15 +459,89 @@ public class FirebaseSyncService : IDisposable
         }
     }
 
-    private async Task CheckRemoteMetaAsync(CancellationToken ct)
+    private Task CheckRemoteMetaAsync(CancellationToken ct) => CheckRemoteChangesAsync(ct, forceIgnoreEtag: false);
+
+    private async Task CheckRemoteChangesAsync(CancellationToken ct, bool forceIgnoreEtag)
     {
-        if (IsPermissionBackoffActive()) return;
+        if (IsPermissionBackoffActive() || _isPushing || _isApplyingRemote || _hasPendingLocalChanges) return;
         try
         {
-            var meta = await FetchMetaAsync(ct);
-            if (meta == null || meta.LastUpdatedAt <= 0) return;
-            if (meta.LastUpdatedBy == _deviceId || meta.LastUpdatedAt <= _lastAppliedAt) return;
-            await PullNowAsync(ct);
+            await _syncLock.WaitAsync(ct);
+            try
+            {
+                if (_isPushing || _isApplyingRemote || _hasPendingLocalChanges) return;
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"{RtdbUrl}/{RootPath}.json");
+                req.Headers.TryAddWithoutValidation("X-Firebase-ETag", "true");
+                if (!forceIgnoreEtag && !string.IsNullOrEmpty(_lastRemoteEtag))
+                    req.Headers.TryAddWithoutValidation("If-None-Match", _lastRemoteEtag);
+
+                using var resp = await Http.SendAsync(req, ct);
+                if (resp.StatusCode == System.Net.HttpStatusCode.NotModified)
+                {
+                    if (State != SyncStateKind.Synced)
+                        SetStatus(SyncStateKind.Synced, "Up to date");
+                    return;
+                }
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var err = await ReadFirebaseErrorAsync(resp, ct);
+                    if (err.Contains("Permission", StringComparison.OrdinalIgnoreCase)) MarkPermissionDenied();
+                    SetStatus(SyncStateKind.Error, err);
+                    return;
+                }
+
+                var newEtag = resp.Headers.ETag?.Tag ?? "";
+                if (string.IsNullOrEmpty(newEtag) && resp.Headers.TryGetValues("ETag", out var vals))
+                    newEtag = vals.FirstOrDefault() ?? "";
+                var body = await resp.Content.ReadAsStringAsync(ct);
+
+                if (string.IsNullOrWhiteSpace(body) || body == "null")
+                {
+                    _lastRemoteEtag = newEtag;
+                    if (_lastAppliedAt > 0)
+                    {
+                        _isApplyingRemote = true;
+                        try
+                        {
+                            _repo.ClearLocalBusinessData();
+                            _lastAppliedAt = 0;
+                            _hasPendingLocalChanges = false;
+                            SaveState();
+                        }
+                        finally { _isApplyingRemote = false; }
+                        SetStatus(SyncStateKind.Synced, "Cloud cleared — local data cleared");
+                        RemoteDataApplied?.Invoke();
+                    }
+                    else
+                    {
+                        SetStatus(SyncStateKind.Synced, "Connected to Firebase");
+                    }
+                    return;
+                }
+
+                var snapshot = ParseSnapshotFlexible(body);
+                _isApplyingRemote = true;
+                try
+                {
+                    _repo.ApplyCloudSnapshot(snapshot, reconcileDeletes: true);
+                    if (snapshot.Settings != null)
+                        App.Settings = _repo.LoadSettings();
+                    _lastAppliedAt = snapshot.SyncMeta?.LastUpdatedAt > 0
+                        ? snapshot.SyncMeta.LastUpdatedAt
+                        : PharmacyHelpers.NowMs();
+                    _lastRemoteEtag = newEtag;
+                    ClearPermissionBackoff();
+                    SaveState();
+                }
+                finally { _isApplyingRemote = false; }
+
+                SetStatus(SyncStateKind.Synced, "Synced from cloud");
+                RemoteDataApplied?.Invoke();
+            }
+            finally
+            {
+                _syncLock.Release();
+            }
         }
         catch (HttpRequestException)
         {
@@ -562,7 +636,16 @@ public class FirebaseSyncService : IDisposable
             var json = JsonSerializer.Serialize(patch, JsonOpts);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
             using var req = new HttpRequestMessage(HttpMethod.Patch, $"{RtdbUrl}/{RootPath}.json") { Content = content };
-            var resp = await Http.SendAsync(req, ct);
+            _isPushing = true;
+            HttpResponseMessage resp;
+            try
+            {
+                resp = await Http.SendAsync(req, ct);
+            }
+            finally
+            {
+                _isPushing = false;
+            }
             if (!resp.IsSuccessStatusCode)
             {
                 var err = await ReadFirebaseErrorAsync(resp, ct);
@@ -571,6 +654,8 @@ public class FirebaseSyncService : IDisposable
                 return (false, err);
             }
             _lastAppliedAt = now;
+            _hasPendingLocalChanges = false;
+            _lastRemoteEtag = "";
             ClearPermissionBackoff();
             SaveState();
             SetStatus(SyncStateKind.Synced, "Synced with Firebase");
@@ -607,7 +692,9 @@ public class FirebaseSyncService : IDisposable
         try
         {
             SetStatus(SyncStateKind.Syncing, "Syncing from cloud...");
-            var resp = await Http.GetAsync($"{RtdbUrl}/{RootPath}.json", ct);
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{RtdbUrl}/{RootPath}.json");
+            req.Headers.TryAddWithoutValidation("X-Firebase-ETag", "true");
+            var resp = await Http.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode)
             {
                 var err = await ReadFirebaseErrorAsync(resp, ct);
@@ -615,18 +702,32 @@ public class FirebaseSyncService : IDisposable
                 SetStatus(SyncStateKind.Error, err);
                 return (false, err);
             }
+            var newEtag = resp.Headers.ETag?.Tag ?? "";
+            if (string.IsNullOrEmpty(newEtag) && resp.Headers.TryGetValues("ETag", out var vals))
+                newEtag = vals.FirstOrDefault() ?? "";
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (string.IsNullOrWhiteSpace(body) || body == "null")
             {
-                SetStatus(SyncStateKind.Synced, "Cloud empty — ready to push");
-                return (true, "Cloud database is empty.");
+                _isApplyingRemote = true;
+                try
+                {
+                    _repo.ClearLocalBusinessData();
+                    _lastAppliedAt = 0;
+                    _hasPendingLocalChanges = false;
+                    _lastRemoteEtag = newEtag;
+                    SaveState();
+                }
+                finally { _isApplyingRemote = false; }
+                SetStatus(SyncStateKind.Synced, "Cloud cleared — local data cleared");
+                RemoteDataApplied?.Invoke();
+                return (true, "Cloud database is empty — local data cleared.");
             }
 
             var snapshot = ParseSnapshotFlexible(body);
             _isApplyingRemote = true;
             try
             {
-                _repo.ApplyCloudSnapshot(snapshot);
+                _repo.ApplyCloudSnapshot(snapshot, reconcileDeletes: true);
                 if (snapshot.Settings != null)
                 {
                     App.Settings = _repo.LoadSettings();
@@ -634,6 +735,8 @@ public class FirebaseSyncService : IDisposable
                 _lastAppliedAt = snapshot.SyncMeta?.LastUpdatedAt > 0
                     ? snapshot.SyncMeta.LastUpdatedAt
                     : PharmacyHelpers.NowMs();
+                _hasPendingLocalChanges = false;
+                _lastRemoteEtag = newEtag;
                 SaveState();
             }
             finally

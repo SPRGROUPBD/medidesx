@@ -655,7 +655,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         val actor = currentUser.value ?: return
         viewModelScope.launch {
             repo.deleteMedicine(actor, medicine)
-                .onSuccess { syncManager.schedulePush(); emitMsg("Medicine deleted") }
+                .onSuccess { syncManager.scheduleDelete("medicines/${medicine.id}"); emitMsg("Medicine deleted") }
                 .onFailure { emitMsg(it.message ?: "Delete failed") }
         }
     }

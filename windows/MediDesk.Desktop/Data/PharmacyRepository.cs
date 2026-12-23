@@ -1528,7 +1528,7 @@ public void UpdateBatchPrices(long batchId, string medicineName, string batchNo,
         return JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    public void InsertAudit(UserAccount actor, string action, string entityType, string details)
+    public void InsertAudit(UserAccount actor, string action, string entityType, string details, bool syncToCloud = true)
     {
         using var conn = _db.OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -1540,7 +1540,8 @@ public void UpdateBatchPrices(long batchId, string medicineName, string batchNo,
         cmd.Parameters.AddWithValue("$d", details);
         cmd.Parameters.AddWithValue("$t", PharmacyHelpers.NowMs());
         cmd.ExecuteNonQuery();
-        App.SyncService?.SchedulePush();
+        if (syncToCloud && !action.Equals("SIGN_IN", StringComparison.OrdinalIgnoreCase) && !action.Equals("SIGN_OUT", StringComparison.OrdinalIgnoreCase))
+            App.SyncService?.SchedulePush();
     }
 
     // ─── Firebase Realtime Database Sync Snapshot ─────────────────
@@ -1698,7 +1699,33 @@ public void UpdateBatchPrices(long batchId, string medicineName, string batchNo,
         return list;
     }
 
-    public void ApplyCloudSnapshot(CloudSyncSnapshot snap)
+    public void ClearLocalBusinessData()
+    {
+        using var conn = _db.OpenConnection();
+        using var tx = conn.BeginTransaction();
+        void Exec(string sql)
+        {
+            using var c = conn.CreateCommand();
+            c.Transaction = tx;
+            c.CommandText = sql;
+            c.ExecuteNonQuery();
+        }
+        Exec("DELETE FROM sale_items");
+        Exec("DELETE FROM sales");
+        Exec("DELETE FROM purchase_items");
+        Exec("DELETE FROM purchases");
+        Exec("DELETE FROM stock_ledger");
+        Exec("DELETE FROM payments");
+        Exec("DELETE FROM expenses");
+        Exec("DELETE FROM batches");
+        Exec("DELETE FROM medicines");
+        Exec("DELETE FROM customers");
+        Exec("DELETE FROM suppliers");
+        Exec("DELETE FROM audit_logs");
+        tx.Commit();
+    }
+
+    public void ApplyCloudSnapshot(CloudSyncSnapshot snap, bool reconcileDeletes = true)
     {
         using var conn = _db.OpenConnection();
         using var tx = conn.BeginTransaction();
@@ -1713,7 +1740,24 @@ public void UpdateBatchPrices(long batchId, string medicineName, string batchNo,
             c.ExecuteNonQuery();
         }
 
-        // Non-destructive UPSERT: never wipe local tables on pull so offline & cross-device records merge safely
+        if (reconcileDeletes)
+        {
+            // Atomic mirror of Firebase RTDB: removes records/collections deleted in Firebase
+            Exec("DELETE FROM sale_items");
+            Exec("DELETE FROM sales");
+            Exec("DELETE FROM purchase_items");
+            Exec("DELETE FROM purchases");
+            Exec("DELETE FROM stock_ledger");
+            Exec("DELETE FROM payments");
+            Exec("DELETE FROM expenses");
+            Exec("DELETE FROM batches");
+            Exec("DELETE FROM medicines");
+            Exec("DELETE FROM customers");
+            Exec("DELETE FROM suppliers");
+            Exec("DELETE FROM audit_logs");
+        }
+
+        // Never wipe users if remote node is empty (prevents locking out Super Admin)
         if (snap.Users is { Count: > 0 })
         {
             var validUsers = snap.Users.Values
@@ -1723,6 +1767,7 @@ public void UpdateBatchPrices(long batchId, string medicineName, string batchNo,
                 .ToList();
             if (validUsers.Count > 0)
             {
+                if (reconcileDeletes) Exec("DELETE FROM users");
                 foreach (var u in validUsers)
                     Exec(@"INSERT OR REPLACE INTO users (id, username, displayName, email, role, passwordHash, active, createdAt)
                            VALUES ($id,$u,$d,$e,$r,$p,$a,$t)",

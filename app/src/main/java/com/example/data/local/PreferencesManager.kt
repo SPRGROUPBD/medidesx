@@ -1,11 +1,13 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.theme.ThemePreference
@@ -43,6 +45,8 @@ class PreferencesManager(private val context: Context) {
         val LOGGED_IN_USER_ID = longPreferencesKey("logged_in_user_id")
         val DEVICE_ID = stringPreferencesKey("sync_device_id")
         val LAST_SYNC_AT = longPreferencesKey("last_sync_at")
+        val HAS_PENDING_LOCAL_CHANGES = booleanPreferencesKey("has_pending_local_changes")
+        val PENDING_DELETES = stringSetPreferencesKey("pending_deletes")
     }
 
     val settingsFlow: Flow<PharmacySettings> = context.dataStore.data.map { prefs ->
@@ -139,4 +143,36 @@ class PreferencesManager(private val context: Context) {
     }
 
     fun lastSyncAtFlow(): Flow<Long> = context.dataStore.data.map { it[Keys.LAST_SYNC_AT] ?: 0L }
+
+    suspend fun setHasPendingLocalChanges(pending: Boolean) {
+        context.dataStore.edit { it[Keys.HAS_PENDING_LOCAL_CHANGES] = pending }
+    }
+
+    fun hasPendingLocalChangesFlow(): Flow<Boolean> =
+        context.dataStore.data.map { it[Keys.HAS_PENDING_LOCAL_CHANGES] ?: false }
+
+    suspend fun addPendingDeletes(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        context.dataStore.edit {
+            val current = it[Keys.PENDING_DELETES]?.toMutableSet() ?: mutableSetOf()
+            current.addAll(paths)
+            it[Keys.PENDING_DELETES] = current
+            it[Keys.HAS_PENDING_LOCAL_CHANGES] = true
+        }
+    }
+
+    suspend fun clearPendingDeletes(sentPaths: Collection<String>? = null) {
+        context.dataStore.edit {
+            if (sentPaths == null) {
+                it[Keys.PENDING_DELETES] = emptySet()
+            } else {
+                val current = it[Keys.PENDING_DELETES]?.toMutableSet() ?: mutableSetOf()
+                current.removeAll(sentPaths.toSet())
+                it[Keys.PENDING_DELETES] = current
+            }
+        }
+    }
+
+    fun pendingDeletesFlow(): Flow<Set<String>> =
+        context.dataStore.data.map { it[Keys.PENDING_DELETES] ?: emptySet() }
 }

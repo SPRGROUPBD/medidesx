@@ -59,7 +59,7 @@ public partial class LoginWindow : Window
         }
 
         App.CurrentUser = user;
-        App.Repository.InsertAudit(user, "SIGN_IN", "AUTH", $"User {user.Username} logged in on Windows Desktop");
+        App.Repository.InsertAudit(user, "SIGN_IN", "AUTH", $"User {user.Username} logged in on Windows Desktop", syncToCloud: false);
 
         var main = new MainWindow();
         Application.Current.MainWindow = main;

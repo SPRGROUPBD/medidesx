@@ -121,7 +121,10 @@ class FirebaseSyncManager(
 
     private var databaseRef: DatabaseReference? = null
     private var metaListener: ValueEventListener? = null
+    private var rootDeleteListener: ChildEventListener? = null
+    private val nodeDeleteListeners = mutableMapOf<String, ChildEventListener>()
     private var pushJob: Job? = null
+    private var reconcileJob: Job? = null
     private var deviceId: String = ""
     private val syncMutex = Mutex()
     @Volatile
@@ -131,9 +134,20 @@ class FirebaseSyncManager(
     @Volatile
     private var isPushing: Boolean = false
     @Volatile
+    private var hasPendingLocalChanges: Boolean = false
+    @Volatile
+    private var pendingDeletes: Set<String> = emptySet()
+    @Volatile
     private var permissionBlockedUntilMs: Long = 0L
     @Volatile
     private var started: Boolean = false
+
+    private val watchedDeleteNodes = listOf(
+        "medicines", "batches", "customers", "suppliers",
+        "sales", "saleItems", "purchases", "purchaseItems",
+        "purchaseReturns", "purchaseReturnItems", "expenses",
+        "payments", "stockLedger"
+    )
 
     private fun isPermissionBackoffActive(): Boolean =
         System.currentTimeMillis() < permissionBlockedUntilMs
@@ -159,6 +173,8 @@ class FirebaseSyncManager(
             try {
                 deviceId = prefs.getOrCreateDeviceId()
                 lastAppliedAt = prefs.lastSyncAtFlow().first()
+                hasPendingLocalChanges = prefs.hasPendingLocalChangesFlow().first()
+                pendingDeletes = prefs.pendingDeletesFlow().first()
                 _status.value = _status.value.copy(lastSyncedAt = lastAppliedAt)
 
                 getOrInitDatabaseRef()
@@ -170,10 +186,10 @@ class FirebaseSyncManager(
                     )
                 }
 
-                // Initial check: pull if cloud has data, otherwise push if local has data
+                // Initial check: pull & reconcile with cloud (never blindly re-push deleted data)
                 initialHandshake()
 
-                // Real-time listener on syncMeta for instant PC <-> Android sync
+                // Real-time listeners on syncMeta and removals for instant PC <-> Android <-> Console sync
                 ensureMetaListener()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to initialize Firebase sync", e)
@@ -185,7 +201,55 @@ class FirebaseSyncManager(
         }
     }
 
+    private fun scheduleReconcilePull() {
+        if (isPushing || isApplyingRemote || hasPendingLocalChanges) return
+        reconcileJob?.cancel()
+        reconcileJob = scope.launch {
+            delay(350L)
+            if (isPushing || isApplyingRemote || hasPendingLocalChanges) return@launch
+            pullFromCloudInternal(expectedRemoteAt = null, isManual = false)
+        }
+    }
+
+    private fun ensureDeleteListeners() {
+        val ref = databaseRef ?: return
+        if (rootDeleteListener == null) {
+            val l = object : ChildEventListener {
+                override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {}
+                override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) {}
+                override fun onChildMoved(snapshot: DataSnapshot, previousChildName: String?) {}
+                override fun onChildRemoved(snapshot: DataSnapshot) {
+                    Log.i(TAG, "Cloud node removed: ${snapshot.key}")
+                    scheduleReconcilePull()
+                }
+                override fun onCancelled(error: DatabaseError) {
+                    rootDeleteListener = null
+                }
+            }
+            rootDeleteListener = l
+            ref.addChildEventListener(l)
+        }
+        for (node in watchedDeleteNodes) {
+            if (nodeDeleteListeners.containsKey(node)) continue
+            val l = object : ChildEventListener {
+                override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {}
+                override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) {}
+                override fun onChildMoved(snapshot: DataSnapshot, previousChildName: String?) {}
+                override fun onChildRemoved(snapshot: DataSnapshot) {
+                    Log.i(TAG, "Cloud record removed: $node/${snapshot.key}")
+                    scheduleReconcilePull()
+                }
+                override fun onCancelled(error: DatabaseError) {
+                    nodeDeleteListeners.remove(node)
+                }
+            }
+            nodeDeleteListeners[node] = l
+            ref.child(node).addChildEventListener(l)
+        }
+    }
+
     private fun ensureMetaListener() {
+        ensureDeleteListeners()
         if (metaListener != null) return
         val ref = databaseRef ?: return
         val listener = object : ValueEventListener {
@@ -242,10 +306,27 @@ class FirebaseSyncManager(
     }
 
     fun schedulePush() {
-        if (isApplyingRemote || isPermissionBackoffActive()) return
+        if (isApplyingRemote) return
+        hasPendingLocalChanges = true
+        scope.launch { prefs.setHasPendingLocalChanges(true) }
+        if (isPermissionBackoffActive()) return
         pushJob?.cancel()
         pushJob = scope.launch {
             delay(1200L)
+            pushAllNow(isManual = false)
+        }
+    }
+
+    fun scheduleDelete(vararg paths: String) {
+        val clean = paths.map { it.trim().trim('/') }.filter { it.isNotBlank() }
+        if (clean.isEmpty()) return
+        hasPendingLocalChanges = true
+        pendingDeletes = pendingDeletes + clean
+        scope.launch { prefs.addPendingDeletes(clean) }
+        if (isPermissionBackoffActive()) return
+        pushJob?.cancel()
+        pushJob = scope.launch {
+            delay(800L)
             pushAllNow(isManual = false)
         }
     }
@@ -569,6 +650,7 @@ class FirebaseSyncManager(
                 )
             )
 
+                val sentDeletes = pendingDeletes.toSet()
                 val patch = hashMapOf<String, Any?>(
                     "settings" to payload["settings"],
                     "syncMeta" to payload["syncMeta"]
@@ -578,7 +660,10 @@ class FirebaseSyncManager(
                     val map = payload[collectionKey] as? Map<String, Any?> ?: return
                     if (map.isEmpty()) return
                     for ((idKey, record) in map) {
-                        patch["$collectionKey/$idKey"] = record
+                        val path = "$collectionKey/$idKey"
+                        if (path !in sentDeletes) {
+                            patch[path] = record
+                        }
                     }
                 }
                 listOf(
@@ -587,6 +672,9 @@ class FirebaseSyncManager(
                     "purchaseReturns", "purchaseReturnItems", "purchaseAuditLogs",
                     "expenses", "payments", "stockLedger", "auditLogs"
                 ).forEach(::addRecords)
+                for (delPath in sentDeletes) {
+                    patch[delPath] = null
+                }
 
                 isPushing = true
                 try {
@@ -601,7 +689,10 @@ class FirebaseSyncManager(
                             val map = payload[srcKey] as? Map<String, Any?> ?: return
                             if (map.isEmpty()) return
                             for ((idKey, record) in map) {
-                                pharmacyPatch["$dstKey/$idKey"] = record
+                                val srcPath = "$srcKey/$idKey"
+                                if (srcPath !in sentDeletes) {
+                                    pharmacyPatch["$dstKey/$idKey"] = record
+                                }
                             }
                         }
                         addMirror("purchases", "purchases")
@@ -611,6 +702,22 @@ class FirebaseSyncManager(
                         addMirror("purchaseReturnItems", "purchase_return_items")
                         addMirror("stockLedger", "stock_ledger")
                         addMirror("purchaseAuditLogs", "purchase_audit_logs")
+                        for (delPath in sentDeletes) {
+                            val parts = delPath.split("/", limit = 2)
+                            if (parts.size == 2) {
+                                val mirrorDst = when (parts[0]) {
+                                    "purchases" -> "purchases"
+                                    "purchaseItems" -> "purchase_items"
+                                    "batches" -> "medicine_batches"
+                                    "purchaseReturns" -> "purchase_returns"
+                                    "purchaseReturnItems" -> "purchase_return_items"
+                                    "stockLedger" -> "stock_ledger"
+                                    "purchaseAuditLogs" -> "purchase_audit_logs"
+                                    else -> null
+                                }
+                                if (mirrorDst != null) pharmacyPatch["$mirrorDst/${parts[1]}"] = null
+                            }
+                        }
                         if (pharmacyPatch.isNotEmpty()) {
                             withTimeout(12_000L) {
                                 getDatabaseInstance().getReference("pharmacy").updateChildren(pharmacyPatch).awaitTask()
@@ -621,6 +728,10 @@ class FirebaseSyncManager(
                     }
                     lastAppliedAt = now
                     prefs.setLastSyncAt(now)
+                    pendingDeletes = pendingDeletes - sentDeletes
+                    prefs.clearPendingDeletes(sentDeletes)
+                    hasPendingLocalChanges = false
+                    prefs.setHasPendingLocalChanges(false)
                     permissionBlockedUntilMs = 0L
                     ensureMetaListener()
                     _status.value = _status.value.copy(
@@ -649,7 +760,27 @@ class FirebaseSyncManager(
 
     suspend fun pullNow(): Result<Unit> = withContext(Dispatchers.IO) {
         permissionBlockedUntilMs = 0L
-        pullFromCloudInternal(expectedRemoteAt = null)
+        pullFromCloudInternal(expectedRemoteAt = null, isManual = true)
+    }
+
+    private suspend fun clearLocalBusinessData() {
+        db.withTransaction {
+            dao.clearSaleItems()
+            dao.clearSales()
+            dao.clearPurchaseReturnItems()
+            dao.clearPurchaseReturns()
+            dao.clearPurchaseAuditLogs()
+            dao.clearPurchaseItems()
+            dao.clearPurchases()
+            dao.clearStockLedger()
+            dao.clearPayments()
+            dao.clearExpenses()
+            dao.clearBatches()
+            dao.clearMedicines()
+            dao.clearCustomers()
+            dao.clearSuppliers()
+            dao.clearAuditLogs()
+        }
     }
 
     private suspend fun initialHandshake() {
@@ -661,23 +792,25 @@ class FirebaseSyncManager(
             }
             permissionBlockedUntilMs = 0L
             val remoteAt = metaSnap.child("lastUpdatedAt").getValueLong(0L)
-            if (remoteAt > lastAppliedAt) {
-                pullFromCloudInternal(expectedRemoteAt = remoteAt)
-            } else if (remoteAt == 0L) {
-                if (hasLocalData()) {
+            if (remoteAt > 0L) {
+                // Always reconcile on launch/resume when no local changes are pending so Firebase Console deletes take effect
+                if (!hasPendingLocalChanges) {
+                    pullFromCloudInternal(expectedRemoteAt = remoteAt, isManual = false)
+                } else {
                     pushAllNow(isManual = false)
+                }
+            } else {
+                // remoteAt == 0: either /medidesk was deleted in Firebase Console or never initialized
+                if (hasPendingLocalChanges) {
+                    pushAllNow(isManual = false)
+                } else if (lastAppliedAt > 0L) {
+                    pullFromCloudInternal(expectedRemoteAt = null, isManual = false)
                 } else {
                     _status.value = _status.value.copy(
                         state = CloudSyncState.SYNCED,
                         message = "Connected to Firebase"
                     )
                 }
-            } else {
-                _status.value = _status.value.copy(
-                    state = CloudSyncState.SYNCED,
-                    lastSyncedAt = lastAppliedAt,
-                    message = "Up to date"
-                )
             }
         }.onFailure { e ->
             if (isPermissionDenied(e.message)) {
@@ -693,7 +826,7 @@ class FirebaseSyncManager(
         }
     }
 
-    private suspend fun pullFromCloudInternal(expectedRemoteAt: Long?): Result<Unit> {
+    private suspend fun pullFromCloudInternal(expectedRemoteAt: Long?, isManual: Boolean = false): Result<Unit> {
         if (!isNetworkAvailable()) {
             _status.value = _status.value.copy(
                 state = CloudSyncState.OFFLINE,
@@ -719,10 +852,30 @@ class FirebaseSyncManager(
                 }
                 if (!snap.exists()) {
                     ensureMetaListener()
-                    _status.value = _status.value.copy(
-                        state = CloudSyncState.SYNCED,
-                        message = "Cloud empty — ready to push"
-                    )
+                    if ((!hasPendingLocalChanges && lastAppliedAt > 0L) || isManual) {
+                        isApplyingRemote = true
+                        try {
+                            clearLocalBusinessData()
+                            lastAppliedAt = 0L
+                            prefs.setLastSyncAt(0L)
+                            hasPendingLocalChanges = false
+                            prefs.setHasPendingLocalChanges(false)
+                            pendingDeletes = emptySet()
+                            prefs.clearPendingDeletes()
+                        } finally {
+                            isApplyingRemote = false
+                        }
+                        _status.value = _status.value.copy(
+                            state = CloudSyncState.SYNCED,
+                            lastSyncedAt = 0L,
+                            message = "Cloud cleared — local data cleared"
+                        )
+                    } else {
+                        _status.value = _status.value.copy(
+                            state = CloudSyncState.SYNCED,
+                            message = "Cloud empty — ready to push"
+                        )
+                    }
                     return@runCatching
                 }
 
@@ -763,8 +916,28 @@ class FirebaseSyncManager(
                     val logs = snap.child("auditLogs").children.mapNotNull { it.toAuditLog() }
                         .distinctBy { it.id }
 
+                    val reconcileDeletes = isManual || !hasPendingLocalChanges
                     db.withTransaction {
-                        // Non-destructive UPSERT: never wipe local tables on pull so offline & cross-device records merge safely
+                        if (reconcileDeletes) {
+                            // Atomic mirror of Firebase RTDB: removes records/collections deleted in Firebase
+                            dao.clearSaleItems()
+                            dao.clearSales()
+                            dao.clearPurchaseReturnItems()
+                            dao.clearPurchaseReturns()
+                            dao.clearPurchaseAuditLogs()
+                            dao.clearPurchaseItems()
+                            dao.clearPurchases()
+                            dao.clearStockLedger()
+                            dao.clearPayments()
+                            dao.clearExpenses()
+                            dao.clearBatches()
+                            dao.clearMedicines()
+                            dao.clearCustomers()
+                            dao.clearSuppliers()
+                            dao.clearAuditLogs()
+                            if (users.isNotEmpty()) dao.clearUsers()
+                        }
+
                         if (users.isNotEmpty()) dao.insertUsersReplace(users)
                         if (customers.isNotEmpty()) dao.insertCustomersReplace(customers)
                         if (suppliers.isNotEmpty()) dao.insertSuppliersReplace(suppliers)
@@ -801,6 +974,12 @@ class FirebaseSyncManager(
                         ?: snap.child("syncMeta/lastUpdatedAt").getValueLong(System.currentTimeMillis())
                     lastAppliedAt = remoteAt
                     prefs.setLastSyncAt(remoteAt)
+                    if (isManual) {
+                        hasPendingLocalChanges = false
+                        prefs.setHasPendingLocalChanges(false)
+                        pendingDeletes = emptySet()
+                        prefs.clearPendingDeletes()
+                    }
                     permissionBlockedUntilMs = 0L
                     ensureMetaListener()
 
