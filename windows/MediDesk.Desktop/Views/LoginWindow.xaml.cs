@@ -10,7 +10,6 @@ public partial class LoginWindow : Window
     {
         InitializeComponent();
         TxtPharmacyName.Text = App.Settings.PharmacyName;
-        TxtPassword.Password = "1234";
         ApplyLanguage();
     }
 
@@ -36,16 +35,6 @@ public partial class LoginWindow : Window
         App.Settings.ThemeMode = App.Settings.ThemeMode == "DARK" ? "LIGHT" : "DARK";
         App.Repository.SaveSettings(App.Settings);
         App.ApplyTheme(App.Settings.ThemeMode);
-    }
-
-    private void QuickFill_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button btn && btn.Tag is string username)
-        {
-            TxtUsername.Text = username;
-            TxtPassword.Password = "1234";
-            TxtError.Visibility = Visibility.Collapsed;
-        }
     }
 
     private void Input_KeyDown(object sender, KeyEventArgs e)

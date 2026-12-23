@@ -79,6 +79,7 @@ public class MedicineWithStock
     public string GenericName => Medicine.GenericName;
     public string Manufacturer => Medicine.Manufacturer;
     public string Category => Medicine.Category;
+    public string DosageForm => Medicine.DosageForm;
     public string Strength => Medicine.Strength;
     public string Barcode => Medicine.Barcode;
     public string UnitLabel => Medicine.UnitLabel;
@@ -300,6 +301,18 @@ public class FinancialSummary
 
 public static class PharmacyHelpers
 {
+    public static readonly string[] DosageForms = { "Tablet", "Capsule", "Syrup", "PFS", "Suspension", "Pot", "Vial" };
+
+    public static string DefaultUnitForDosageForm(string form) => (form ?? "").ToLowerInvariant() switch
+    {
+        "tablet" or "capsule" => "Strip (10)",
+        "syrup" or "suspension" => "Bottle",
+        "pfs" => "PFS",
+        "pot" => "Pot",
+        "vial" => "Vial",
+        _ => "Unit"
+    };
+
     public static int ParsePcsPerPack(string unitLabel)
     {
         var match = Regex.Match(unitLabel ?? "", @"\((\d+)\)");
@@ -308,6 +321,9 @@ public static class PharmacyHelpers
         var lower = (unitLabel ?? "").ToLowerInvariant();
         if (lower.Contains("strip") || lower.Contains("sheet") || lower.Contains("box"))
             return 10;
+        if (lower.Contains("bottle") || lower.Contains("pfs") || lower.Contains("pot") ||
+            lower.Contains("vial") || lower.Contains("syrup") || lower.Contains("suspension"))
+            return 1;
         return 1;
     }
 

@@ -756,8 +756,9 @@ fun UsersScreen(
         var username by remember { mutableStateOf("") }
         var fullName by remember { mutableStateOf("") }
         var email by remember { mutableStateOf("") }
-        var pin by remember { mutableStateOf("1234") }
+        var pin by remember { mutableStateOf("") }
         var selectedRole by remember { mutableStateOf(UserRole.SALES_STAFF) }
+        val isValid = fullName.isNotBlank() && username.isNotBlank() && pin.length >= 4
         Dialog(onDismissRequest = { showAdd = false }) {
             Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(22.dp)) {
                 Column(modifier = Modifier.padding(18.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -765,19 +766,34 @@ fun UsersScreen(
                     OutlinedTextField(fullName, { fullName = it }, label = { Text(s.name) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(username, { username = it }, label = { Text(s.username) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(pin, { pin = it }, label = { Text(s.passwordOrPin) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(pin, { pin = it }, label = { Text("${s.passwordOrPin} (min 4 chars)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text(s.selectRole, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         UserRole.entries.chunked(2).forEach { pair ->
-                            Column(Modifier.weight(1f)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 pair.forEach { r ->
-                                    FilterChip(selected = selectedRole == r, onClick = { selectedRole = r }, label = { Text(r.labelEn, maxLines = 1) })
+                                    FilterChip(
+                                        selected = selectedRole == r,
+                                        onClick = { selectedRole = r },
+                                        label = {
+                                            Text(
+                                                if (language == AppLanguage.BN) r.labelBn else r.labelEn,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f).testTag("role_chip_${r.name.lowercase()}")
+                                    )
                                 }
                             }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton({ showAdd = false }, Modifier.weight(1f)) { Text(s.cancel) }
-                        Button({ onAddUser(username, fullName, email, selectedRole, pin) { showAdd = false } }, Modifier.weight(1f)) { Text(s.save) }
+                        Button(
+                            enabled = isValid,
+                            onClick = { onAddUser(username, fullName, email, selectedRole, pin) { showAdd = false } },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(s.save) }
                     }
                 }
             }

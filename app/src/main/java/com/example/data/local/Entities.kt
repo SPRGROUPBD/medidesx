@@ -58,11 +58,27 @@ data class MedicineBatch(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+val DOSAGE_FORMS = listOf("Tablet", "Capsule", "Syrup", "PFS", "Suspension", "Pot", "Vial")
+
+fun defaultUnitForDosageForm(form: String): String = when (form.lowercase()) {
+    "tablet", "capsule" -> "Strip (10)"
+    "syrup", "suspension" -> "Bottle"
+    "pfs" -> "PFS"
+    "pot" -> "Pot"
+    "vial" -> "Vial"
+    else -> "Unit"
+}
+
 fun parsePcsPerPack(unitLabel: String): Int {
     val inParens = Regex("\\((\\d+)\\)").find(unitLabel)?.groupValues?.getOrNull(1)?.toIntOrNull()
     if (inParens != null && inParens > 0) return inParens
     val lower = unitLabel.lowercase()
-    return if (lower.contains("strip") || lower.contains("sheet") || lower.contains("box")) 10 else 1
+    return when {
+        lower.contains("strip") || lower.contains("sheet") || lower.contains("box") -> 10
+        lower.contains("bottle") || lower.contains("pfs") || lower.contains("pot") ||
+            lower.contains("vial") || lower.contains("syrup") || lower.contains("suspension") -> 1
+        else -> 1
+    }
 }
 
 fun MedicineBatch.totalPieces(pcsPerPack: Int): Int =

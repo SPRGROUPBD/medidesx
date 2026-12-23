@@ -74,6 +74,7 @@ fun PosScreen(
 ) {
     val s = LocalAppStrings.current
     var query by remember { mutableStateOf("") }
+    var selectedForm by remember { mutableStateOf("All") }
     var showScanner by remember { mutableStateOf(false) }
     var selectedMedForQty by remember { mutableStateOf<MedicineWithStock?>(null) }
     var showCheckout by remember { mutableStateOf(false) }
@@ -86,14 +87,17 @@ fun PosScreen(
         }
     }
 
-    val filtered = remember(query, medicines) {
+    val filtered = remember(query, selectedForm, medicines) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) medicines
-        else medicines.filter {
-            it.medicine.brandName.lowercase().contains(q) ||
+        medicines.filter {
+            val matchForm = selectedForm == "All" || it.medicine.dosageForm.equals(selectedForm, ignoreCase = true)
+            val matchQ = q.isEmpty() ||
+                it.medicine.brandName.lowercase().contains(q) ||
                 it.medicine.genericName.lowercase().contains(q) ||
                 it.medicine.barcode.lowercase().contains(q) ||
-                it.medicine.manufacturer.lowercase().contains(q)
+                it.medicine.manufacturer.lowercase().contains(q) ||
+                it.medicine.dosageForm.lowercase().contains(q)
+            matchForm && matchQ
         }
     }
 
@@ -181,6 +185,16 @@ fun PosScreen(
                             Icon(Icons.Filled.QrCodeScanner, contentDescription = s.scanBarcode)
                         }
                     }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val forms = listOf("All") + DOSAGE_FORMS
+                        items(forms) { form ->
+                            FilterChip(
+                                selected = selectedForm == form,
+                                onClick = { selectedForm = form },
+                                label = { Text(if (form == "All") s.all else form, maxLines = 1) }
+                            )
+                        }
+                    }
                     Text(
                         s.usbHint,
                         style = MaterialTheme.typography.labelSmall,
@@ -254,7 +268,7 @@ fun PosScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "${med.genericName} • ${med.manufacturer}",
+                                        "${med.genericName} • ${med.dosageForm} • ${med.manufacturer}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

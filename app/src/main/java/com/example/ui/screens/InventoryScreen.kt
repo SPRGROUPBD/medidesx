@@ -24,9 +24,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.data.local.DOSAGE_FORMS
 import com.example.data.local.Medicine
 import com.example.data.local.MedicineBatch
 import com.example.data.local.StockLedgerEntry
+import com.example.data.local.defaultUnitForDosageForm
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.StatusPill
 import com.example.ui.i18n.LocalAppStrings
@@ -155,7 +157,7 @@ fun InventoryScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                             Text("${med.brandName} ${med.strength}".trim(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                                            Text("${med.genericName} • ${med.category}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("${med.genericName} • ${med.dosageForm} • ${med.category}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 StatusPill(
                                                     "${s.qty}: ${mws.sellableQty}",
@@ -316,9 +318,10 @@ private fun AddEditMedicineDialog(
     var generic by remember { mutableStateOf(initial?.genericName ?: "") }
     var manufacturer by remember { mutableStateOf(initial?.manufacturer ?: "") }
     var category by remember { mutableStateOf(initial?.category ?: "General") }
+    var dosageForm by remember { mutableStateOf(initial?.dosageForm?.takeIf { it.isNotBlank() } ?: "Tablet") }
     var strength by remember { mutableStateOf(initial?.strength ?: "") }
     var barcode by remember { mutableStateOf(initial?.barcode ?: "") }
-    var unit by remember { mutableStateOf(initial?.unitLabel ?: "Strip") }
+    var unit by remember { mutableStateOf(initial?.unitLabel ?: defaultUnitForDosageForm(dosageForm)) }
     var minStock by remember { mutableStateOf((initial?.minStockAlert ?: 15).toString()) }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -327,10 +330,27 @@ private fun AddEditMedicineDialog(
                 modifier = Modifier.padding(18.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(s.addMedicine, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(if (initial == null) s.addMedicine else "Edit Medicine", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 OutlinedTextField(brand, { brand = it }, label = { Text(s.brandName) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(generic, { generic = it }, label = { Text(s.genericName) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(manufacturer, { manufacturer = it }, label = { Text(s.manufacturer) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                Text(s.dosageForm, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(DOSAGE_FORMS) { form ->
+                        FilterChip(
+                            selected = dosageForm.equals(form, ignoreCase = true),
+                            onClick = {
+                                dosageForm = form
+                                if (initial == null) {
+                                    unit = defaultUnitForDosageForm(form)
+                                }
+                            },
+                            label = { Text(form, maxLines = 1) }
+                        )
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(category, { category = it }, label = { Text(s.category) }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(strength, { strength = it }, label = { Text("Strength") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -343,6 +363,7 @@ private fun AddEditMedicineDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text(s.cancel) }
                     Button(
+                        enabled = brand.isNotBlank(),
                         onClick = {
                             onSave(
                                 (initial ?: Medicine(brandName = "", genericName = "", manufacturer = "", category = "")).copy(
@@ -350,6 +371,7 @@ private fun AddEditMedicineDialog(
                                     genericName = generic,
                                     manufacturer = manufacturer,
                                     category = category,
+                                    dosageForm = dosageForm,
                                     strength = strength,
                                     barcode = barcode,
                                     unitLabel = unit,

@@ -50,34 +50,88 @@ public partial class InventoryView : UserControl
 
     private void BtnAddMed_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new SimpleFormDialog("Add New Medicine", new[]
+        var actor = App.CurrentUser;
+        if (actor == null) return;
+        var dlg = new Window
         {
-            ("Brand Name", "e.g. Napa 500"),
-            ("Generic Name", "Paracetamol"),
-            ("Manufacturer", "Beximco Pharma"),
-            ("Category", "Pain & Fever"),
-            ("Strength", "500mg"),
-            ("Barcode", ""),
-            ("Unit Label", "Strip (10)"),
-            ("Min Stock Alert", "15")
-        }) { Owner = Window.GetWindow(this) };
+            Title = "Add New Medicine",
+            Width = 450,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            Owner = Window.GetWindow(this)
+        };
+        dlg.SetResourceReference(Window.BackgroundProperty, "AppBackground");
 
-        if (dlg.ShowDialog() != true || App.CurrentUser == null) return;
-        if (string.IsNullOrWhiteSpace(dlg.Values[0])) return;
+        var tbStyle = (Style)Application.Current.Resources["ModernTextBox"];
+        var root = new StackPanel { Margin = new Thickness(20) };
+        root.Children.Add(new TextBlock { Text = "Add New Medicine", FontSize = 17, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 12) });
 
-        App.Repository.SaveMedicine(new Medicine
+        TextBox MakeField(string label, string defVal = "")
         {
-            BrandName = dlg.Values[0],
-            GenericName = dlg.Values[1],
-            Manufacturer = dlg.Values[2],
-            Category = dlg.Values[3],
-            Strength = dlg.Values[4],
-            Barcode = dlg.Values[5],
-            UnitLabel = string.IsNullOrWhiteSpace(dlg.Values[6]) ? "Strip (10)" : dlg.Values[6],
-            MinStockAlert = int.TryParse(dlg.Values[7], out var ms) ? ms : 15
-        }, App.CurrentUser);
+            root.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 0, 0, 4) });
+            var tb = new TextBox { Text = defVal, Style = tbStyle, Height = 34, Margin = new Thickness(0, 0, 0, 8) };
+            root.Children.Add(tb);
+            return tb;
+        }
 
-        LoadData();
+        var txtBrand = MakeField("Brand Name");
+        var txtGeneric = MakeField("Generic Name");
+        var txtMfg = MakeField("Manufacturer");
+
+        root.Children.Add(new TextBlock { Text = "Dosage Form (Tablet / Capsule / Syrup / PFS / Suspension / Pot / Vial)", FontWeight = FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 0, 0, 4) });
+        var cmbForm = new ComboBox { ItemsSource = PharmacyHelpers.DosageForms, SelectedIndex = 0, Height = 34, Margin = new Thickness(0, 0, 0, 8) };
+        root.Children.Add(cmbForm);
+
+        var txtCat = MakeField("Category", "General");
+        var txtStrength = MakeField("Strength", "");
+        var txtBarcode = MakeField("Barcode", "");
+        var txtUnit = MakeField("Unit Label", PharmacyHelpers.DefaultUnitForDosageForm("Tablet"));
+        var txtMinStock = MakeField("Min Stock Alert", "15");
+
+        cmbForm.SelectionChanged += (_, _) =>
+        {
+            var form = cmbForm.SelectedItem?.ToString() ?? "Tablet";
+            txtUnit.Text = PharmacyHelpers.DefaultUnitForDosageForm(form);
+        };
+
+        var btns = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+        btns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        btns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        btns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) });
+        var cancel = new Button { Content = "Cancel", Style = (Style)Application.Current.Resources["OutlineButton"], Height = 38, IsCancel = true };
+        var save = new Button { Content = "Save Medicine", Style = (Style)Application.Current.Resources["PrimaryButton"], Height = 38, IsDefault = true };
+        save.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(txtBrand.Text))
+            {
+                MessageBox.Show("Please enter Brand Name.", "Validation", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var form = cmbForm.SelectedItem?.ToString() ?? "Tablet";
+            App.Repository.SaveMedicine(new Medicine
+            {
+                BrandName = txtBrand.Text.Trim(),
+                GenericName = txtGeneric.Text.Trim(),
+                Manufacturer = txtMfg.Text.Trim(),
+                Category = txtCat.Text.Trim(),
+                DosageForm = form,
+                Strength = txtStrength.Text.Trim(),
+                Barcode = txtBarcode.Text.Trim(),
+                UnitLabel = string.IsNullOrWhiteSpace(txtUnit.Text) ? PharmacyHelpers.DefaultUnitForDosageForm(form) : txtUnit.Text.Trim(),
+                MinStockAlert = int.TryParse(txtMinStock.Text, out var ms) ? ms : 15
+            }, actor);
+            LoadData();
+            dlg.DialogResult = true;
+            dlg.Close();
+        };
+        Grid.SetColumn(cancel, 0);
+        Grid.SetColumn(save, 2);
+        btns.Children.Add(cancel);
+        btns.Children.Add(save);
+        root.Children.Add(btns);
+        dlg.Content = new ScrollViewer { MaxHeight = 640, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = root };
+        dlg.ShowDialog();
     }
 
     private void BtnAddBatch_Click(object sender, RoutedEventArgs e)

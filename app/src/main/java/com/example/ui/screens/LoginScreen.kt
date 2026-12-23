@@ -1,12 +1,9 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,12 +32,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.components.LanguageTogglePill
-import com.example.ui.components.RoleBadge
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.EmeraldDark
 import com.example.ui.theme.EmeraldPrimary
-import com.example.util.UserRole
 
 @Composable
 fun LoginScreen(
@@ -52,7 +47,7 @@ fun LoginScreen(
     onClearError: () -> Unit
 ) {
     val s = LocalAppStrings.current
-    var username by remember { mutableStateOf("admin") }
+    var username by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     var showPin by remember { mutableStateOf(false) }
 
@@ -240,82 +235,6 @@ fun LoginScreen(
                             .testTag("login_submit_button")
                     ) {
                         Text(s.signIn, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-
-                    Text(
-                        text = s.quickDemoAccounts,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    val quickUsers = listOf(
-                        Triple("admin", "Dr. Sajjad", UserRole.SUPER_ADMIN),
-                        Triple("manager", "Rafiq Islam", UserRole.MANAGER),
-                        Triple("pharma", "Nusrat Jahan", UserRole.PHARMACIST),
-                        Triple("sales", "Kamrul Hasan", UserRole.SALES_STAFF)
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        quickUsers.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                pair.forEach { (u, name, role) ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (username == u) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.outlineVariant
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                username = u
-                                                pin = "1234"
-                                                onClearError()
-                                            }
-                                            .testTag("quick_role_$u")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier
-                                                        .size(24.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.primaryContainer)
-                                                ) {
-                                                    Text(
-                                                        name.take(1),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                                    )
-                                                }
-                                                Text(
-                                                    name,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                            RoleBadge(role = role, language = language)
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     Text(

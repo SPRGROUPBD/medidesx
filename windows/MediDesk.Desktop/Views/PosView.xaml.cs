@@ -20,6 +20,11 @@ public partial class PosView : UserControl
         if (RolePermissions.CanAllowNegativeStock(role))
             ChkNegativeOverride.Visibility = Visibility.Visible;
 
+        var formItems = new List<string> { "All Forms" };
+        formItems.AddRange(PharmacyHelpers.DosageForms);
+        CmbFormFilter.ItemsSource = formItems;
+        CmbFormFilter.SelectedIndex = 0;
+
         LoadData();
     }
 
@@ -39,15 +44,22 @@ public partial class PosView : UserControl
     private void ApplySearch()
     {
         var q = TxtSearch.Text.Trim().ToLowerInvariant();
-        GridMedicines.ItemsSource = string.IsNullOrWhiteSpace(q)
-            ? _allMedicines
-            : _allMedicines.Where(m =>
+        var form = CmbFormFilter?.SelectedItem?.ToString() ?? "All Forms";
+        GridMedicines.ItemsSource = _allMedicines.Where(m =>
+        {
+            var matchForm = form == "All Forms" || m.DosageForm.Equals(form, StringComparison.OrdinalIgnoreCase);
+            var matchQ = string.IsNullOrWhiteSpace(q) ||
                 m.BrandName.ToLowerInvariant().Contains(q) ||
                 m.GenericName.ToLowerInvariant().Contains(q) ||
-                m.Barcode.ToLowerInvariant().Contains(q)).ToList();
+                m.Barcode.ToLowerInvariant().Contains(q) ||
+                m.DosageForm.ToLowerInvariant().Contains(q);
+            return matchForm && matchQ;
+        }).ToList();
     }
 
     private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e) => ApplySearch();
+
+    private void CmbFormFilter_SelectionChanged(object sender, SelectionChangedEventArgs e) => ApplySearch();
 
     private void TxtBarcode_KeyDown(object sender, KeyEventArgs e)
     {

@@ -29,7 +29,6 @@ data class AppStrings(
     val passwordOrPin: String,
     val signIn: String,
     val signOut: String,
-    val quickDemoAccounts: String,
     val invalidCredentials: String,
     val roleSuperAdmin: String,
     val roleManager: String,
@@ -178,7 +177,9 @@ data class AppStrings(
     val days15: String,
     val month1: String,
     val availableLabel: String,
-    val perUnitPrice: String
+    val perUnitPrice: String,
+    val dosageForm: String,
+    val selectRole: String
 )
 
 val EnglishStrings = AppStrings(
@@ -197,7 +198,6 @@ val EnglishStrings = AppStrings(
     passwordOrPin = "Password / PIN",
     signIn = "Sign In",
     signOut = "Sign Out",
-    quickDemoAccounts = "Quick Staff Sign-In (PIN: 1234)",
     invalidCredentials = "Invalid username or PIN, or account inactive.",
     roleSuperAdmin = "Super Admin",
     roleManager = "Manager",
@@ -339,7 +339,9 @@ val EnglishStrings = AppStrings(
     days15 = "15 Days",
     month1 = "1 Month",
     availableLabel = "Available",
-    perUnitPrice = "Unit Price"
+    perUnitPrice = "Unit Price",
+    dosageForm = "Dosage Form",
+    selectRole = "Select Employee Role"
 )
 
 val BengaliStrings = AppStrings(
@@ -358,7 +360,6 @@ val BengaliStrings = AppStrings(
     passwordOrPin = "পাসওয়ার্ড / পিন",
     signIn = "লগইন করুন",
     signOut = "লগআউট",
-    quickDemoAccounts = "দ্রুত স্টাফ লগইন (পিন: 1234)",
     invalidCredentials = "ভুল ইউজারনেম বা পিন, অথবা অ্যাকাউন্ট নিষ্ক্রিয়।",
     roleSuperAdmin = "সুপার অ্যাডমিন",
     roleManager = "ম্যানেজার",
@@ -500,7 +501,9 @@ val BengaliStrings = AppStrings(
     days15 = "১৫ দিন",
     month1 = "১ মাস",
     availableLabel = "মজুদ",
-    perUnitPrice = "প্রতি দর"
+    perUnitPrice = "প্রতি দর",
+    dosageForm = "ওষুধের ধরন",
+    selectRole = "কর্মচারীর রোল নির্বাচন করুন"
 )
 
 val LocalAppStrings = compositionLocalOf { EnglishStrings }
