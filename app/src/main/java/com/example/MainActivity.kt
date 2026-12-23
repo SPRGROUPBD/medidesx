@@ -196,8 +196,9 @@ private fun MediDeskRoot(vm: MainViewModel) {
                                     role = role,
                                     medicines = medicinesWithStock,
                                     ledger = ledger,
-                                    onSaveMedicine = vm::saveMedicine,
+                                    onSaveMedicineWithRate = vm::saveMedicineWithRate,
                                     onAddBatch = vm::addBatch,
+                                    onUpdateBatchPrices = vm::updateBatchPrices,
                                     onAdjustStock = vm::adjustStock
                                 )
                                 AppTab.ACCOUNTS -> AccountsScreen(

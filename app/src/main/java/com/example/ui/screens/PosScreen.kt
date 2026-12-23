@@ -304,13 +304,13 @@ fun PosScreen(
                                 }
                                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        formatTaka(sellPrice),
+                                        formatTaka(perPcPrice),
                                         fontFamily = MonoFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
-                                        med.unitLabel,
+                                        if (ppp > 1) "/${s.pcsShort} • Box ${formatTaka(sellPrice)}" else med.unitLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

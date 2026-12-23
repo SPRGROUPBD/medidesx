@@ -552,6 +552,51 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun saveMedicineWithRate(
+        medicine: Medicine,
+        purchasePrice: Double?,
+        sellingPrice: Double?,
+        wholesalePrice: Double?,
+        openingQty: Int,
+        batchNo: String,
+        expiryDate: String,
+        applyPriceToAllBatches: Boolean,
+        onDone: () -> Unit = {}
+    ) {
+        val actor = currentUser.value ?: return
+        viewModelScope.launch {
+            repo.saveMedicineWithRate(
+                actor = actor,
+                medicine = medicine,
+                purchasePrice = purchasePrice,
+                sellingPrice = sellingPrice,
+                wholesalePrice = wholesalePrice,
+                openingQty = openingQty,
+                batchNo = batchNo,
+                expiryDate = expiryDate,
+                applyPriceToAllBatches = applyPriceToAllBatches
+            ).onSuccess { syncManager.schedulePush(); emitMsg("Medicine & rate saved"); onDone() }
+                .onFailure { emitMsg(it.message ?: "Save failed") }
+        }
+    }
+
+    fun updateBatchPrices(
+        batch: MedicineBatch,
+        medicineName: String,
+        purchasePrice: Double,
+        sellingPrice: Double,
+        wholesalePrice: Double,
+        expiryDate: String,
+        onDone: () -> Unit = {}
+    ) {
+        val actor = currentUser.value ?: return
+        viewModelScope.launch {
+            repo.updateBatchPrices(actor, batch, medicineName, purchasePrice, sellingPrice, wholesalePrice, expiryDate)
+                .onSuccess { syncManager.schedulePush(); emitMsg("Batch rate updated"); onDone() }
+                .onFailure { emitMsg(it.message ?: "Update failed") }
+        }
+    }
+
     fun deleteMedicine(medicine: Medicine) {
         val actor = currentUser.value ?: return
         viewModelScope.launch {

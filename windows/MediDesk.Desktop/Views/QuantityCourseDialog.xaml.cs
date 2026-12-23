@@ -22,8 +22,13 @@ public partial class QuantityCourseDialog : Window
     {
         public MedicineBatch Batch { get; init; } = new();
         public int PcsPerPack { get; init; }
-        public override string ToString() =>
-            $"{Batch.BatchNo}  •  Exp: {Batch.ExpiryDate}  •  Stock: {Batch.FormatStock(PcsPerPack)}  •  Tk {Batch.SellingPrice:0}";
+        public override string ToString()
+        {
+            var priceText = PcsPerPack > 1
+                ? $"Tk {Batch.SellingPrice / PcsPerPack:0.00}/pc (Box Tk {Batch.SellingPrice:0.00})"
+                : $"Tk {Batch.SellingPrice:0.00}";
+            return $"{Batch.BatchNo}  •  Exp: {Batch.ExpiryDate}  •  Stock: {Batch.FormatStock(PcsPerPack)}  •  {priceText}";
+        }
     }
 
     public QuantityCourseDialog(MedicineWithStock med)

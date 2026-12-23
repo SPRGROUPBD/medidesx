@@ -161,6 +161,148 @@ class PharmacyRepository(private val db: PharmacyDatabase) {
         )
     }
 
+    suspend fun saveMedicineWithRate(
+        actor: UserAccount,
+        medicine: Medicine,
+        purchasePrice: Double?,
+        sellingPrice: Double?,
+        wholesalePrice: Double?,
+        openingQty: Int,
+        batchNo: String,
+        expiryDate: String,
+        applyPriceToAllBatches: Boolean
+    ): Result<Long> = runCatching {
+        check(UserRole.fromNameSafe(actor.role).canManageMedicines) { "Permission denied" }
+        require(medicine.brandName.isNotBlank()) { "Brand name is required" }
+        require(medicine.genericName.isNotBlank()) { "Generic name is required" }
+        val cleanBuy = (purchasePrice ?: 0.0).coerceAtLeast(0.0)
+        val cleanSell = (sellingPrice ?: 0.0).coerceAtLeast(0.0)
+        val cleanWhole = (wholesalePrice ?: cleanSell).coerceAtLeast(0.0)
+
+        db.withTransaction {
+            val isNew = medicine.id == 0L
+            val medId = dao.insertMedicine(
+                medicine.copy(
+                    brandName = medicine.brandName.trim(),
+                    genericName = medicine.genericName.trim(),
+                    barcode = medicine.barcode.trim(),
+                    rackNo = medicine.rackNo.trim()
+                )
+            )
+            val existingBatches = dao.getBatchesForMedicine(medId)
+            val shouldUpdatePrices = sellingPrice != null && (cleanSell > 0.0 || cleanBuy > 0.0)
+
+            if (isNew && (cleanSell > 0.0 || cleanBuy > 0.0 || openingQty > 0)) {
+                val safeBatchNo = batchNo.trim().ifBlank { "B-001" }
+                val todayIso = formatIsoDate(System.currentTimeMillis())
+                val safeExp = expiryDate.trim().takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) } ?: "2028-12-31"
+                val safeQty = openingQty.coerceAtLeast(0)
+                val bId = dao.insertBatch(
+                    MedicineBatch(
+                        medicineId = medId,
+                        batchNo = safeBatchNo,
+                        mfgDate = todayIso,
+                        expiryDate = safeExp,
+                        purchasePrice = cleanBuy,
+                        sellingPrice = cleanSell,
+                        wholesalePrice = cleanWhole,
+                        availableQty = safeQty,
+                        initialQty = safeQty
+                    )
+                )
+                if (safeQty > 0) {
+                    dao.insertStockLedger(
+                        StockLedgerEntry(
+                            medicineId = medId,
+                            medicineName = medicine.brandName.trim(),
+                            batchId = bId,
+                            batchNo = safeBatchNo,
+                            changeType = "OPENING",
+                            qtyChange = safeQty,
+                            balanceAfter = safeQty,
+                            refNo = "OPEN-$safeBatchNo",
+                            reason = "Opening stock on medicine add",
+                            createdBy = actor.displayName
+                        )
+                    )
+                }
+            } else if (!isNew && shouldUpdatePrices) {
+                if (existingBatches.isEmpty()) {
+                    val todayIso = formatIsoDate(System.currentTimeMillis())
+                    val safeExp = expiryDate.trim().takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) } ?: "2028-12-31"
+                    dao.insertBatch(
+                        MedicineBatch(
+                            medicineId = medId,
+                            batchNo = batchNo.trim().ifBlank { "B-001" },
+                            mfgDate = todayIso,
+                            expiryDate = safeExp,
+                            purchasePrice = cleanBuy,
+                            sellingPrice = cleanSell,
+                            wholesalePrice = cleanWhole,
+                            availableQty = openingQty.coerceAtLeast(0),
+                            initialQty = openingQty.coerceAtLeast(0)
+                        )
+                    )
+                } else {
+                    val targets = if (applyPriceToAllBatches) existingBatches else listOf(existingBatches.first())
+                    targets.forEach { b ->
+                        dao.updateBatch(
+                            b.copy(
+                                purchasePrice = if (purchasePrice != null) cleanBuy else b.purchasePrice,
+                                sellingPrice = cleanSell,
+                                wholesalePrice = if (wholesalePrice != null) cleanWhole else b.wholesalePrice
+                            )
+                        )
+                    }
+                }
+            }
+
+            dao.insertAuditLog(
+                AuditLog(
+                    actorName = actor.displayName,
+                    actorRole = actor.role,
+                    action = if (isNew) "CREATE_MEDICINE" else "UPDATE_MEDICINE",
+                    entityType = "MEDICINE",
+                    details = "${medicine.brandName.trim()} (${medicine.unitLabel}) Sell=${"%.2f".format(cleanSell)} Buy=${"%.2f".format(cleanBuy)}"
+                )
+            )
+            medId
+        }
+    }
+
+    suspend fun updateBatchPrices(
+        actor: UserAccount,
+        batch: MedicineBatch,
+        medicineName: String,
+        purchasePrice: Double,
+        sellingPrice: Double,
+        wholesalePrice: Double,
+        expiryDate: String
+    ): Result<Unit> = runCatching {
+        check(UserRole.fromNameSafe(actor.role).canManageMedicines) { "Permission denied" }
+        require(purchasePrice >= 0.0 && sellingPrice >= 0.0) { "Prices cannot be negative" }
+        val cleanExp = expiryDate.trim().takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) } ?: batch.expiryDate
+        db.withTransaction {
+            dao.updateBatch(
+                batch.copy(
+                    purchasePrice = purchasePrice,
+                    sellingPrice = sellingPrice,
+                    wholesalePrice = wholesalePrice.coerceAtLeast(0.0),
+                    expiryDate = cleanExp
+                )
+            )
+            dao.insertAuditLog(
+                AuditLog(
+                    actorName = actor.displayName,
+                    actorRole = actor.role,
+                    action = "UPDATE_BATCH_RATE",
+                    entityType = "BATCH",
+                    details = "$medicineName [${batch.batchNo}] Buy=${"%.2f".format(purchasePrice)} Sell=${"%.2f".format(sellingPrice)}"
+                )
+            )
+        }
+    }
+
     suspend fun addBatch(actor: UserAccount, batch: MedicineBatch, medicineName: String): Result<Long> = runCatching {
         check(UserRole.fromNameSafe(actor.role).canManageMedicines) { "Permission denied" }
         require(batch.batchNo.isNotBlank()) { "Batch number is required" }

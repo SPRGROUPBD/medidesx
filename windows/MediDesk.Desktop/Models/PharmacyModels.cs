@@ -67,8 +67,13 @@ public class MedicineBatch
     public bool IsExpired => PharmacyHelpers.IsExpired(ExpiryDate);
     public bool IsNearExpiry => !IsExpired && PharmacyHelpers.IsNearExpiry(ExpiryDate);
 
+    public int DisplayPcsPerPack { get; set; } = 1;
     public int TotalPieces(int pcsPerPack) => AvailableQty * Math.Max(1, pcsPerPack) + LoosePieces;
     public string FormatStock(int pcsPerPack) => PharmacyHelpers.FormatStockSummary(AvailableQty, LoosePieces, pcsPerPack);
+    public double PerUnitBuyPrice => DisplayPcsPerPack > 1 ? PurchasePrice / DisplayPcsPerPack : PurchasePrice;
+    public double PerUnitSellPrice => DisplayPcsPerPack > 1 ? SellingPrice / DisplayPcsPerPack : SellingPrice;
+    public string UnitBuyDisplay => DisplayPcsPerPack > 1 ? $"Tk {PerUnitBuyPrice:0.00}/pc" : $"Tk {PurchasePrice:0.00}";
+    public string UnitSellDisplay => DisplayPcsPerPack > 1 ? $"Tk {PerUnitSellPrice:0.00}/pc" : $"Tk {SellingPrice:0.00}";
 }
 
 public class MedicineWithStock
@@ -97,6 +102,14 @@ public class MedicineWithStock
 
     public double DefaultSellPrice => Batches.Where(b => !b.IsExpired)
         .OrderBy(b => b.ExpiryDate).FirstOrDefault()?.SellingPrice ?? Batches.FirstOrDefault()?.SellingPrice ?? 0;
+
+    public double DefaultBuyPrice => Batches.Where(b => !b.IsExpired)
+        .OrderBy(b => b.ExpiryDate).FirstOrDefault()?.PurchasePrice ?? Batches.FirstOrDefault()?.PurchasePrice ?? 0;
+
+    public double PerUnitSellPrice => PcsPerPack > 1 ? DefaultSellPrice / PcsPerPack : DefaultSellPrice;
+    public double PerUnitBuyPrice => PcsPerPack > 1 ? DefaultBuyPrice / PcsPerPack : DefaultBuyPrice;
+    public string UnitRateDisplay => PcsPerPack > 1 ? $"Tk {PerUnitSellPrice:0.00}/pc" : $"Tk {DefaultSellPrice:0.00}";
+    public string BoxPriceDisplay => $"Tk {DefaultSellPrice:0.00}";
 
     public bool IsLowStock => TotalAvailablePacks < Medicine.MinStockAlert;
     public bool IsNearExpiry => Batches.Any(b => b.TotalPieces(PcsPerPack) > 0 && b.IsNearExpiry);

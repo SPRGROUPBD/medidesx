@@ -44,8 +44,19 @@ fun InventoryScreen(
     role: UserRole,
     medicines: List<MedicineWithStock>,
     ledger: List<StockLedgerEntry>,
-    onSaveMedicine: (Medicine, () -> Unit) -> Unit,
+    onSaveMedicineWithRate: (
+        medicine: Medicine,
+        purchasePrice: Double?,
+        sellingPrice: Double?,
+        wholesalePrice: Double?,
+        openingQty: Int,
+        batchNo: String,
+        expiryDate: String,
+        applyToAllBatches: Boolean,
+        onDone: () -> Unit
+    ) -> Unit,
     onAddBatch: (MedicineBatch, String, () -> Unit) -> Unit,
+    onUpdateBatchPrices: (MedicineBatch, String, Double, Double, Double, String, () -> Unit) -> Unit,
     onAdjustStock: (Long, String, Int, String, Boolean, () -> Unit) -> Unit
 ) {
     val s = LocalAppStrings.current
@@ -54,9 +65,10 @@ fun InventoryScreen(
     var query by remember { mutableStateOf("") }
     var expandedId by remember { mutableStateOf<Long?>(null) }
 
-    var editingMedicine by remember { mutableStateOf<Medicine?>(null) }
+    var editingMedicine by remember { mutableStateOf<MedicineWithStock?>(null) }
     var showAddMedicine by remember { mutableStateOf(false) }
     var batchTarget by remember { mutableStateOf<Medicine?>(null) }
+    var editBatchTarget by remember { mutableStateOf<Pair<Medicine, MedicineBatch>?>(null) }
     var adjustTarget by remember { mutableStateOf<Pair<Medicine, MedicineBatch>?>(null) }
     val todayIso = remember { formatIsoDate(System.currentTimeMillis()) }
 
@@ -157,14 +169,26 @@ fun InventoryScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            val ppp = com.example.data.local.parsePcsPerPack(med.unitLabel)
+                                            val rateBatch = mws.batches.firstOrNull { it.expiryDate >= todayIso && it.availableQty > 0 }
+                                                ?: mws.batches.firstOrNull()
+                                            val boxSell = rateBatch?.sellingPrice ?: 0.0
+                                            val unitSell = if (ppp > 1) boxSell / ppp else boxSell
                                             Text("${med.brandName} ${med.strength}".trim(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                                            Text("${med.genericName} • ${med.dosageForm} • ${med.category}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("${med.genericName} • ${med.dosageForm} • ${med.unitLabel}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 StatusPill(
                                                     "${s.qty}: ${mws.sellableQty}",
                                                     if (mws.isLowStock) StatusWarning else StatusSuccess,
                                                     if (mws.isLowStock) StatusWarningBg else StatusSuccessBg
                                                 )
+                                                if (boxSell > 0.0) {
+                                                    StatusPill(
+                                                        if (ppp > 1) "${formatTaka(unitSell)}/u • ${formatTaka(boxSell)}" else formatTaka(boxSell),
+                                                        EmeraldPrimary,
+                                                        MintContainer
+                                                    )
+                                                }
                                                 if (med.rackNo.isNotBlank()) {
                                                     StatusPill(
                                                         "${s.rackNo}: ${med.rackNo}",
@@ -176,13 +200,24 @@ fun InventoryScreen(
                                                 if (mws.hasExpiredBatch) StatusPill(s.expired, StatusDanger, StatusDangerBg)
                                             }
                                         }
-                                        Icon(
-                                            if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                            contentDescription = "Expand"
-                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (role.canManageMedicines) {
+                                                IconButton(
+                                                    onClick = { editingMedicine = mws; showAddMedicine = true },
+                                                    modifier = Modifier.testTag("edit_med_btn_${med.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.Edit, contentDescription = "Edit medicine", modifier = Modifier.size(20.dp))
+                                                }
+                                            }
+                                            Icon(
+                                                if (isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                contentDescription = "Expand"
+                                            )
+                                        }
                                     }
 
                                     AnimatedVisibility(visible = isExpanded) {
+                                        val ppp = com.example.data.local.parsePcsPerPack(med.unitLabel)
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -197,6 +232,8 @@ fun InventoryScreen(
                                             )
                                             mws.batches.forEach { b ->
                                                 val expired = b.expiryDate < todayIso
+                                                val buyUnit = if (ppp > 1) b.purchasePrice / ppp else b.purchasePrice
+                                                val sellUnit = if (ppp > 1) b.sellingPrice / ppp else b.sellingPrice
                                                 Surface(
                                                     color = if (expired) StatusDangerBg else MaterialTheme.colorScheme.surfaceContainerLow,
                                                     shape = RoundedCornerShape(12.dp),
@@ -209,18 +246,34 @@ fun InventoryScreen(
                                                     ) {
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text("${s.batch}: ${b.batchNo} ${if (expired) "(EXPIRED)" else ""}", fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, color = if (expired) StatusDanger else MaterialTheme.colorScheme.onSurface)
-                                                            Text("Exp: ${b.expiryDate} • Buy: ${formatTaka(b.purchasePrice)} • Sell: ${formatTaka(b.sellingPrice)}", style = MaterialTheme.typography.labelSmall)
+                                                            Text(
+                                                                if (ppp > 1) "Exp: ${b.expiryDate} • Buy: ${formatTaka(b.purchasePrice)} (${formatTaka(buyUnit)}/u)"
+                                                                else "Exp: ${b.expiryDate} • Buy: ${formatTaka(b.purchasePrice)}",
+                                                                style = MaterialTheme.typography.labelSmall
+                                                            )
+                                                            Text(
+                                                                if (ppp > 1) "Sell: ${formatTaka(b.sellingPrice)} (${formatTaka(sellUnit)}/u)"
+                                                                else "Sell: ${formatTaka(b.sellingPrice)}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = EmeraldPrimary
+                                                            )
                                                         }
                                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                                             Text(
                                                                 com.example.data.local.formatStockSummary(
                                                                     b.availableQty,
                                                                     b.loosePieces,
-                                                                    com.example.data.local.parsePcsPerPack(med.unitLabel)
+                                                                    ppp
                                                                 ),
                                                                 fontFamily = MonoFontFamily,
                                                                 fontWeight = FontWeight.Bold
                                                             )
+                                                            if (role.canManageMedicines) {
+                                                                IconButton(onClick = { editBatchTarget = med to b }) {
+                                                                    Icon(Icons.Filled.Edit, contentDescription = "Edit batch rate", modifier = Modifier.size(18.dp))
+                                                                }
+                                                            }
                                                             if (role.canAdjustStock) {
                                                                 IconButton(onClick = { adjustTarget = med to b }) {
                                                                     Icon(Icons.Filled.Tune, contentDescription = s.adjustStock, modifier = Modifier.size(18.dp))
@@ -233,9 +286,9 @@ fun InventoryScreen(
                                             if (role.canManageMedicines) {
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     OutlinedButton(
-                                                        onClick = { editingMedicine = med; showAddMedicine = true },
+                                                        onClick = { editingMedicine = mws; showAddMedicine = true },
                                                         modifier = Modifier.weight(1f)
-                                                    ) { Text("Edit") }
+                                                    ) { Text("Edit & Rate") }
                                                     Button(
                                                         onClick = { batchTarget = med },
                                                         modifier = Modifier.weight(1f)
@@ -294,7 +347,11 @@ fun InventoryScreen(
         AddEditMedicineDialog(
             initial = editingMedicine,
             onDismiss = { showAddMedicine = false },
-            onSave = { med -> onSaveMedicine(med) { showAddMedicine = false } }
+            onSave = { med, buy, sell, whole, qty, batchNo, exp, applyAll ->
+                onSaveMedicineWithRate(med, buy, sell, whole, qty, batchNo, exp, applyAll) {
+                    showAddMedicine = false
+                }
+            }
         )
     }
 
@@ -303,6 +360,19 @@ fun InventoryScreen(
             medicine = med,
             onDismiss = { batchTarget = null },
             onSave = { b -> onAddBatch(b, med.brandName) { batchTarget = null } }
+        )
+    }
+
+    editBatchTarget?.let { (med, batch) ->
+        EditBatchRateDialog(
+            medicine = med,
+            batch = batch,
+            onDismiss = { editBatchTarget = null },
+            onSave = { buy, sell, whole, exp ->
+                onUpdateBatchPrices(batch, med.brandName, buy, sell, whole, exp) {
+                    editBatchTarget = null
+                }
+            }
         )
     }
 
@@ -319,23 +389,69 @@ fun InventoryScreen(
     }
 }
 
+private fun formatNumTrim(v: Double): String {
+    if (v <= 0.0) return ""
+    val s = "%.2f".format(v)
+    return s.trimEnd('0').trimEnd('.')
+}
+
 @Composable
 private fun AddEditMedicineDialog(
-    initial: Medicine?,
+    initial: MedicineWithStock?,
     onDismiss: () -> Unit,
-    onSave: (Medicine) -> Unit
+    onSave: (
+        medicine: Medicine,
+        purchasePrice: Double?,
+        sellingPrice: Double?,
+        wholesalePrice: Double?,
+        openingQty: Int,
+        batchNo: String,
+        expiryDate: String,
+        applyAllBatches: Boolean
+    ) -> Unit
 ) {
     val s = LocalAppStrings.current
-    var brand by remember { mutableStateOf(initial?.brandName ?: "") }
-    var generic by remember { mutableStateOf(initial?.genericName ?: "") }
-    var manufacturer by remember { mutableStateOf(initial?.manufacturer ?: "") }
-    var category by remember { mutableStateOf(initial?.category ?: "General") }
-    var dosageForm by remember { mutableStateOf(initial?.dosageForm?.takeIf { it.isNotBlank() } ?: "Tablet") }
-    var strength by remember { mutableStateOf(initial?.strength ?: "") }
-    var barcode by remember { mutableStateOf(initial?.barcode ?: "") }
-    var unit by remember { mutableStateOf(initial?.unitLabel ?: defaultUnitForDosageForm(dosageForm)) }
-    var rackNo by remember { mutableStateOf(initial?.rackNo ?: "") }
-    var minStock by remember { mutableStateOf((initial?.minStockAlert ?: 15).toString()) }
+    val initMed = initial?.medicine
+    val primaryBatch = initial?.batches?.firstOrNull()
+    val initPcs = initMed?.let { com.example.data.local.parsePcsPerPack(it.unitLabel) } ?: 10
+
+    var brand by remember { mutableStateOf(initMed?.brandName ?: "") }
+    var generic by remember { mutableStateOf(initMed?.genericName ?: "") }
+    var manufacturer by remember { mutableStateOf(initMed?.manufacturer ?: "") }
+    var category by remember { mutableStateOf(initMed?.category ?: "General") }
+    var dosageForm by remember { mutableStateOf(initMed?.dosageForm?.takeIf { it.isNotBlank() } ?: "Tablet") }
+    var strength by remember { mutableStateOf(initMed?.strength ?: "") }
+    var barcode by remember { mutableStateOf(initMed?.barcode ?: "") }
+    var pcsPerBoxStr by remember { mutableStateOf(initPcs.toString()) }
+    var unit by remember { mutableStateOf(initMed?.unitLabel ?: defaultUnitForDosageForm(dosageForm)) }
+    var rackNo by remember { mutableStateOf(initMed?.rackNo ?: "") }
+    var minStock by remember { mutableStateOf((initMed?.minStockAlert ?: 15).toString()) }
+
+    val initBuy = primaryBatch?.purchasePrice ?: 0.0
+    val initSell = primaryBatch?.sellingPrice ?: 0.0
+    var buyBoxStr by remember { mutableStateOf(formatNumTrim(initBuy)) }
+    var sellBoxStr by remember { mutableStateOf(formatNumTrim(initSell)) }
+    var sellUnitStr by remember { mutableStateOf(if (initSell > 0.0 && initPcs > 0) formatNumTrim(initSell / initPcs) else "") }
+    var openingQtyStr by remember { mutableStateOf("") }
+    var batchNoStr by remember { mutableStateOf("B-001") }
+    var expDateStr by remember { mutableStateOf("2028-12-31") }
+    var applyAllBatches by remember { mutableStateOf(true) }
+
+    val pcsPerBox = pcsPerBoxStr.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    val boxBuy = buyBoxStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val boxSell = sellBoxStr.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val unitBuy = boxBuy / pcsPerBox
+    val unitSell = boxSell / pcsPerBox
+    val unitProfit = unitSell - unitBuy
+
+    fun syncUnitLabelFromPcs(newPcs: Int, form: String) {
+        val fLower = form.lowercase()
+        unit = when {
+            newPcs <= 1 -> defaultUnitForDosageForm(form)
+            fLower == "tablet" || fLower == "capsule" -> if (newPcs >= 20) "Box ($newPcs)" else "Strip ($newPcs)"
+            else -> "Box ($newPcs)"
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(22.dp)) {
@@ -343,7 +459,7 @@ private fun AddEditMedicineDialog(
                 modifier = Modifier.padding(18.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(if (initial == null) s.addMedicine else "Edit Medicine", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(if (initMed == null) s.addMedicine else "Edit Medicine & Rate", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 OutlinedTextField(brand, { brand = it }, label = { Text(s.brandName) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(generic, { generic = it }, label = { Text(s.genericName) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(manufacturer, { manufacturer = it }, label = { Text(s.manufacturer) }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -355,8 +471,12 @@ private fun AddEditMedicineDialog(
                             selected = dosageForm.equals(form, ignoreCase = true),
                             onClick = {
                                 dosageForm = form
-                                if (initial == null) {
-                                    unit = defaultUnitForDosageForm(form)
+                                if (initMed == null) {
+                                    val defUnit = defaultUnitForDosageForm(form)
+                                    val defPcs = com.example.data.local.parsePcsPerPack(defUnit)
+                                    pcsPerBoxStr = defPcs.toString()
+                                    unit = defUnit
+                                    if (boxSell > 0.0) sellUnitStr = formatNumTrim(boxSell / defPcs.coerceAtLeast(1))
                                 }
                             },
                             label = { Text(form, maxLines = 1) }
@@ -379,17 +499,111 @@ private fun AddEditMedicineDialog(
                         modifier = Modifier.weight(0.75f).testTag("medicine_rack_input")
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(unit, { unit = it }, label = { Text("Unit") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(minStock, { minStock = it }, label = { Text(s.minStock) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+
+                // Box / Per-Unit Pricing Card
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Box / Per-Unit Rate", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = pcsPerBoxStr,
+                                onValueChange = { raw ->
+                                    if (raw.all { it.isDigit() }) {
+                                        pcsPerBoxStr = raw
+                                        val p = raw.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                                        syncUnitLabelFromPcs(p, dosageForm)
+                                        val curBoxSell = sellBoxStr.toDoubleOrNull()
+                                        if (curBoxSell != null && curBoxSell > 0.0) {
+                                            sellUnitStr = formatNumTrim(curBoxSell / p)
+                                        }
+                                    }
+                                },
+                                label = { Text("Pcs / Box") },
+                                placeholder = { Text("100") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f).testTag("med_pcs_per_box_input")
+                            )
+                            OutlinedTextField(unit, { unit = it }, label = { Text("Unit Label") }, singleLine = true, modifier = Modifier.weight(1.2f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = sellBoxStr,
+                                onValueChange = { raw ->
+                                    sellBoxStr = raw
+                                    val bs = raw.toDoubleOrNull()
+                                    sellUnitStr = if (bs != null && bs > 0.0) formatNumTrim(bs / pcsPerBox) else ""
+                                },
+                                label = { Text("Box MRP (৳)") },
+                                placeholder = { Text("500") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f).testTag("med_box_mrp_input")
+                            )
+                            OutlinedTextField(
+                                value = sellUnitStr,
+                                onValueChange = { raw ->
+                                    sellUnitStr = raw
+                                    val us = raw.toDoubleOrNull()
+                                    sellBoxStr = if (us != null && us > 0.0) formatNumTrim(us * pcsPerBox) else ""
+                                },
+                                label = { Text("Per Unit Sell (৳)") },
+                                placeholder = { Text("5") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f).testTag("med_unit_sell_input")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = buyBoxStr,
+                                onValueChange = { buyBoxStr = it },
+                                label = { Text("Box Buy (৳)") },
+                                placeholder = { Text("440") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f).testTag("med_box_buy_input")
+                            )
+                            OutlinedTextField(minStock, { minStock = it }, label = { Text(s.minStock) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                        }
+                        if (boxSell > 0.0 || boxBuy > 0.0) {
+                            Text(
+                                "Per Unit: Sell ${formatTaka(unitSell)} • Buy ${formatTaka(unitBuy)} • Profit ${formatTaka(unitProfit)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFontFamily,
+                                color = if (unitProfit >= 0) StatusSuccess else StatusDanger
+                            )
+                        }
+                        if (initMed == null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(openingQtyStr, { if (it.all { ch -> ch.isDigit() }) openingQtyStr = it }, label = { Text("Open Boxes") }, placeholder = { Text("0") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(batchNoStr, { batchNoStr = it }, label = { Text("Batch") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            OutlinedTextField(expDateStr, { expDateStr = it }, label = { Text("Expiry (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        } else if ((initial.batches.size) > 1) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = applyAllBatches, onCheckedChange = { applyAllBatches = it })
+                                Text("Update rate for all batches", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                 }
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text(s.cancel) }
                     Button(
-                        enabled = brand.isNotBlank(),
+                        enabled = brand.isNotBlank() && generic.isNotBlank(),
                         onClick = {
+                            val buyVal = buyBoxStr.toDoubleOrNull()
+                            val sellVal = sellBoxStr.toDoubleOrNull()
+                                ?: sellUnitStr.toDoubleOrNull()?.let { it * pcsPerBox }
                             onSave(
-                                (initial ?: Medicine(brandName = "", genericName = "", manufacturer = "", category = "")).copy(
+                                (initMed ?: Medicine(brandName = "", genericName = "", manufacturer = "", category = "")).copy(
                                     brandName = brand,
                                     genericName = generic,
                                     manufacturer = manufacturer,
@@ -397,11 +611,97 @@ private fun AddEditMedicineDialog(
                                     dosageForm = dosageForm,
                                     strength = strength,
                                     barcode = barcode,
-                                    unitLabel = unit,
+                                    unitLabel = unit.trim().ifBlank { defaultUnitForDosageForm(dosageForm) },
                                     rackNo = rackNo.trim(),
                                     minStockAlert = minStock.toIntOrNull() ?: 15
-                                )
+                                ),
+                                buyVal,
+                                sellVal,
+                                sellVal,
+                                openingQtyStr.toIntOrNull() ?: 0,
+                                batchNoStr,
+                                expDateStr,
+                                applyAllBatches
                             )
+                        },
+                        modifier = Modifier.weight(1f).testTag("save_medicine_btn")
+                    ) { Text(s.save) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditBatchRateDialog(
+    medicine: Medicine,
+    batch: MedicineBatch,
+    onDismiss: () -> Unit,
+    onSave: (buy: Double, sell: Double, wholesale: Double, expiryDate: String) -> Unit
+) {
+    val s = LocalAppStrings.current
+    val ppp = com.example.data.local.parsePcsPerPack(medicine.unitLabel).coerceAtLeast(1)
+    var buyStr by remember { mutableStateOf(formatNumTrim(batch.purchasePrice)) }
+    var sellStr by remember { mutableStateOf(formatNumTrim(batch.sellingPrice)) }
+    var sellUnitStr by remember { mutableStateOf(formatNumTrim(batch.sellingPrice / ppp)) }
+    var wholeStr by remember { mutableStateOf(formatNumTrim(batch.wholesalePrice)) }
+    var expStr by remember { mutableStateOf(batch.expiryDate) }
+
+    val buyBox = buyStr.toDoubleOrNull() ?: 0.0
+    val sellBox = sellStr.toDoubleOrNull() ?: 0.0
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(22.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Edit Rate • ${medicine.brandName}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Batch: ${batch.batchNo} • ${medicine.unitLabel} ($ppp pcs)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = sellStr,
+                        onValueChange = {
+                            sellStr = it
+                            val v = it.toDoubleOrNull()
+                            sellUnitStr = if (v != null && v > 0.0) formatNumTrim(v / ppp) else ""
+                        },
+                        label = { Text("Box MRP (৳)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = sellUnitStr,
+                        onValueChange = {
+                            sellUnitStr = it
+                            val v = it.toDoubleOrNull()
+                            sellStr = if (v != null && v > 0.0) formatNumTrim(v * ppp) else ""
+                        },
+                        label = { Text("Per Unit (৳)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(buyStr, { buyStr = it }, label = { Text("Box Buy (৳)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(wholeStr, { wholeStr = it }, label = { Text("Wholesale (৳)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(expStr, { expStr = it }, label = { Text("Expiry (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (ppp > 1) {
+                    Text(
+                        "Per Unit: Sell ${formatTaka(sellBox / ppp)} • Buy ${formatTaka(buyBox / ppp)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        color = EmeraldPrimary
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text(s.cancel) }
+                    Button(
+                        onClick = {
+                            val finalSell = sellStr.toDoubleOrNull() ?: (sellUnitStr.toDoubleOrNull()?.times(ppp) ?: batch.sellingPrice)
+                            val finalBuy = buyStr.toDoubleOrNull() ?: batch.purchasePrice
+                            val finalWhole = wholeStr.toDoubleOrNull() ?: finalSell
+                            onSave(finalBuy, finalSell, finalWhole, expStr)
                         },
                         modifier = Modifier.weight(1f)
                     ) { Text(s.save) }
@@ -418,11 +718,13 @@ private fun AddBatchDialog(
     onSave: (MedicineBatch) -> Unit
 ) {
     val s = LocalAppStrings.current
+    val ppp = com.example.data.local.parsePcsPerPack(medicine.unitLabel).coerceAtLeast(1)
     var batchNo by remember { mutableStateOf("") }
     var mfgDate by remember { mutableStateOf("2026-01-15") }
     var expDate by remember { mutableStateOf("2028-01-15") }
     var buyStr by remember { mutableStateOf("") }
     var sellStr by remember { mutableStateOf("") }
+    var sellUnitStr by remember { mutableStateOf("") }
     var wholeStr by remember { mutableStateOf("") }
     var qtyStr by remember { mutableStateOf("") }
 
@@ -433,23 +735,56 @@ private fun AddBatchDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("${s.addBatch}: ${medicine.brandName}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("${medicine.unitLabel} ($ppp pcs/pack)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(batchNo, { batchNo = it }, label = { Text(s.batch) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(mfgDate, { mfgDate = it }, label = { Text(s.mfgDate) }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(expDate, { expDate = it }, label = { Text("Expiry (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(buyStr, { buyStr = it }, label = { Text(s.purchasePrice) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    OutlinedTextField(sellStr, { sellStr = it }, label = { Text(s.sellingPrice) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = sellStr,
+                        onValueChange = {
+                            sellStr = it
+                            val v = it.toDoubleOrNull()
+                            sellUnitStr = if (v != null && v > 0.0) formatNumTrim(v / ppp) else ""
+                        },
+                        label = { Text("Box MRP (৳)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = sellUnitStr,
+                        onValueChange = {
+                            sellUnitStr = it
+                            val v = it.toDoubleOrNull()
+                            sellStr = if (v != null && v > 0.0) formatNumTrim(v * ppp) else ""
+                        },
+                        label = { Text("Per Unit (৳)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(wholeStr, { wholeStr = it }, label = { Text(s.wholesalePrice) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    OutlinedTextField(qtyStr, { qtyStr = it }, label = { Text(s.qty) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                    OutlinedTextField(buyStr, { buyStr = it }, label = { Text("Box Buy (৳)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(qtyStr, { qtyStr = it }, label = { Text("Boxes / Packs") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(wholeStr, { wholeStr = it }, label = { Text(s.wholesalePrice) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+                if (ppp > 1 && ((buyStr.toDoubleOrNull() ?: 0.0) > 0.0 || (sellStr.toDoubleOrNull() ?: 0.0) > 0.0)) {
+                    Text(
+                        "Per Unit: Sell ${formatTaka((sellStr.toDoubleOrNull() ?: 0.0) / ppp)} • Buy ${formatTaka((buyStr.toDoubleOrNull() ?: 0.0) / ppp)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        color = EmeraldPrimary
+                    )
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text(s.cancel) }
                     Button(
                         onClick = {
+                            val sellFinal = sellStr.toDoubleOrNull() ?: (sellUnitStr.toDoubleOrNull()?.times(ppp) ?: 0.0)
                             onSave(
                                 MedicineBatch(
                                     medicineId = medicine.id,
@@ -457,8 +792,8 @@ private fun AddBatchDialog(
                                     mfgDate = mfgDate,
                                     expiryDate = expDate,
                                     purchasePrice = buyStr.toDoubleOrNull() ?: 0.0,
-                                    sellingPrice = sellStr.toDoubleOrNull() ?: 0.0,
-                                    wholesalePrice = wholeStr.toDoubleOrNull() ?: (sellStr.toDoubleOrNull() ?: 0.0),
+                                    sellingPrice = sellFinal,
+                                    wholesalePrice = wholeStr.toDoubleOrNull() ?: sellFinal,
                                     availableQty = qtyStr.toIntOrNull() ?: 0,
                                     initialQty = qtyStr.toIntOrNull() ?: 0
                                 )

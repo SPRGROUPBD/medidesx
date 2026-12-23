@@ -175,10 +175,16 @@ public class PharmacyRepository
         }
 
         var lookup = batches.GroupBy(b => b.MedicineId).ToDictionary(g => g.Key, g => g.ToList());
-        return meds.Select(m => new MedicineWithStock
+        return meds.Select(m =>
         {
-            Medicine = m,
-            Batches = lookup.TryGetValue(m.Id, out var bl) ? bl : new List<MedicineBatch>()
+            var bl = lookup.TryGetValue(m.Id, out var found) ? found : new List<MedicineBatch>();
+            var ppp = m.PcsPerPack;
+            foreach (var b in bl) b.DisplayPcsPerPack = ppp;
+            return new MedicineWithStock
+            {
+                Medicine = m,
+                Batches = bl
+            };
         }).ToList();
     }
 
@@ -226,6 +232,206 @@ public class PharmacyRepository
             InsertAudit(actor, "UPDATE_MEDICINE", "MEDICINE", $"Updated {med.BrandName}");
             return med.Id;
         }
+    }
+
+    public long SaveMedicineWithRate(
+        Medicine med,
+        double? purchasePrice,
+        double? sellingPrice,
+        double? wholesalePrice,
+        int openingQty,
+        string batchNo,
+        string expiryDate,
+        bool applyPriceToAllBatches,
+        UserAccount actor)
+    {
+        var now = PharmacyHelpers.NowMs();
+        var isNew = med.Id == 0;
+        long medId;
+        string auditMsg;
+
+        using (var conn = _db.OpenConnection())
+        using (var tx = conn.BeginTransaction())
+        {
+            if (isNew)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = @"INSERT INTO medicines (brandName, genericName, manufacturer, category, dosageForm, strength, barcode, unitLabel, minStockAlert, vatPercent, rackNo, createdAt)
+                                    VALUES ($b,$g,$m,$c,$df,$st,$bc,$ul,$ms,$vp,$rk,$t); SELECT last_insert_rowid();";
+                cmd.Parameters.AddWithValue("$b", med.BrandName.Trim());
+                cmd.Parameters.AddWithValue("$g", med.GenericName.Trim());
+                cmd.Parameters.AddWithValue("$m", med.Manufacturer.Trim());
+                cmd.Parameters.AddWithValue("$c", med.Category.Trim());
+                cmd.Parameters.AddWithValue("$df", med.DosageForm.Trim());
+                cmd.Parameters.AddWithValue("$st", med.Strength.Trim());
+                cmd.Parameters.AddWithValue("$bc", med.Barcode.Trim());
+                cmd.Parameters.AddWithValue("$ul", med.UnitLabel.Trim());
+                cmd.Parameters.AddWithValue("$ms", med.MinStockAlert);
+                cmd.Parameters.AddWithValue("$vp", med.VatPercent);
+                cmd.Parameters.AddWithValue("$rk", med.RackNo.Trim());
+                cmd.Parameters.AddWithValue("$t", now);
+                medId = Convert.ToInt64(cmd.ExecuteScalar());
+
+                var buy = Math.Max(0, purchasePrice ?? 0);
+                var sell = Math.Max(0, sellingPrice ?? 0);
+                var whole = Math.Max(0, wholesalePrice ?? (sell > 0 ? sell : buy));
+                var qty = Math.Max(0, openingQty);
+
+                if (sell > 0 || buy > 0 || qty > 0)
+                {
+                    var bn = string.IsNullOrWhiteSpace(batchNo) ? $"B-{DateTime.Now:yyMM}" : batchNo.Trim();
+                    var mfg = DateTime.Today.ToString("yyyy-MM-dd");
+                    var exp = string.IsNullOrWhiteSpace(expiryDate) ? DateTime.Today.AddMonths(18).ToString("yyyy-MM-dd") : expiryDate.Trim();
+
+                    long batchId;
+                    using (var bc = conn.CreateCommand())
+                    {
+                        bc.Transaction = tx;
+                        bc.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, createdAt)
+                                           VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$t); SELECT last_insert_rowid();";
+                        bc.Parameters.AddWithValue("$m", medId);
+                        bc.Parameters.AddWithValue("$bn", bn);
+                        bc.Parameters.AddWithValue("$mf", mfg);
+                        bc.Parameters.AddWithValue("$ex", exp);
+                        bc.Parameters.AddWithValue("$pp", buy);
+                        bc.Parameters.AddWithValue("$sp", sell);
+                        bc.Parameters.AddWithValue("$wp", whole);
+                        bc.Parameters.AddWithValue("$q", qty);
+                        bc.Parameters.AddWithValue("$iq", qty);
+                        bc.Parameters.AddWithValue("$t", now);
+                        batchId = Convert.ToInt64(bc.ExecuteScalar());
+                    }
+                    if (qty > 0)
+                    {
+                        InsertLedgerTx(conn, tx, medId, med.BrandName.Trim(), batchId, bn, "OPENING", qty, qty, "NEW-MED", "Opening stock with medicine", actor.DisplayName);
+                    }
+                }
+                auditMsg = $"Added {med.BrandName} ({med.UnitLabel}) MRP Tk {sellingPrice ?? 0:0.00} Buy Tk {purchasePrice ?? 0:0.00}";
+            }
+            else
+            {
+                medId = med.Id;
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = tx;
+                    cmd.CommandText = @"UPDATE medicines SET brandName=$b, genericName=$g, manufacturer=$m, category=$c, dosageForm=$df, strength=$st,
+                                        barcode=$bc, unitLabel=$ul, minStockAlert=$ms, vatPercent=$vp, rackNo=$rk WHERE id=$id";
+                    cmd.Parameters.AddWithValue("$b", med.BrandName.Trim());
+                    cmd.Parameters.AddWithValue("$g", med.GenericName.Trim());
+                    cmd.Parameters.AddWithValue("$m", med.Manufacturer.Trim());
+                    cmd.Parameters.AddWithValue("$c", med.Category.Trim());
+                    cmd.Parameters.AddWithValue("$df", med.DosageForm.Trim());
+                    cmd.Parameters.AddWithValue("$st", med.Strength.Trim());
+                    cmd.Parameters.AddWithValue("$bc", med.Barcode.Trim());
+                    cmd.Parameters.AddWithValue("$ul", med.UnitLabel.Trim());
+                    cmd.Parameters.AddWithValue("$ms", med.MinStockAlert);
+                    cmd.Parameters.AddWithValue("$vp", med.VatPercent);
+                    cmd.Parameters.AddWithValue("$rk", med.RackNo.Trim());
+                    cmd.Parameters.AddWithValue("$id", medId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                if (purchasePrice.HasValue || sellingPrice.HasValue || wholesalePrice.HasValue)
+                {
+                    var existingIds = new List<(long id, double buy, double sell, double whole, string exp)>();
+                    using (var lc = conn.CreateCommand())
+                    {
+                        lc.Transaction = tx;
+                        lc.CommandText = "SELECT id, purchasePrice, sellingPrice, wholesalePrice, expiryDate FROM batches WHERE medicineId=$m ORDER BY expiryDate";
+                        lc.Parameters.AddWithValue("$m", medId);
+                        using var r = lc.ExecuteReader();
+                        while (r.Read())
+                            existingIds.Add((r.GetInt64(0), r.GetDouble(1), r.GetDouble(2), r.GetDouble(3), r.GetString(4)));
+                    }
+
+                    if (existingIds.Count == 0)
+                    {
+                        var buy = Math.Max(0, purchasePrice ?? 0);
+                        var sell = Math.Max(0, sellingPrice ?? 0);
+                        var whole = Math.Max(0, wholesalePrice ?? (sell > 0 ? sell : buy));
+                        if (buy > 0 || sell > 0)
+                        {
+                            var bn = string.IsNullOrWhiteSpace(batchNo) ? $"B-{DateTime.Now:yyMM}" : batchNo.Trim();
+                            var mfg = DateTime.Today.ToString("yyyy-MM-dd");
+                            var exp = string.IsNullOrWhiteSpace(expiryDate) ? DateTime.Today.AddMonths(18).ToString("yyyy-MM-dd") : expiryDate.Trim();
+                            var qty = Math.Max(0, openingQty);
+                            long batchId;
+                            using (var bc = conn.CreateCommand())
+                            {
+                                bc.Transaction = tx;
+                                bc.CommandText = @"INSERT INTO batches (medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty, loosePieces, initialQty, createdAt)
+                                                   VALUES ($m,$bn,$mf,$ex,$pp,$sp,$wp,$q,0,$iq,$t); SELECT last_insert_rowid();";
+                                bc.Parameters.AddWithValue("$m", medId);
+                                bc.Parameters.AddWithValue("$bn", bn);
+                                bc.Parameters.AddWithValue("$mf", mfg);
+                                bc.Parameters.AddWithValue("$ex", exp);
+                                bc.Parameters.AddWithValue("$pp", buy);
+                                bc.Parameters.AddWithValue("$sp", sell);
+                                bc.Parameters.AddWithValue("$wp", whole);
+                                bc.Parameters.AddWithValue("$q", qty);
+                                bc.Parameters.AddWithValue("$iq", qty);
+                                bc.Parameters.AddWithValue("$t", now);
+                                batchId = Convert.ToInt64(bc.ExecuteScalar());
+                            }
+                            if (qty > 0)
+                            {
+                                InsertLedgerTx(conn, tx, medId, med.BrandName.Trim(), batchId, bn, "OPENING", qty, qty, "EDIT-MED", "Opening batch added during edit", actor.DisplayName);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var targetRows = applyPriceToAllBatches
+                            ? existingIds
+                            : new List<(long id, double buy, double sell, double whole, string exp)>
+                            {
+                                existingIds.FirstOrDefault(b => !PharmacyHelpers.IsExpired(b.exp)).id != 0
+                                    ? existingIds.First(b => !PharmacyHelpers.IsExpired(b.exp))
+                                    : existingIds[0]
+                            };
+
+                        foreach (var row in targetRows)
+                        {
+                            var newBuy = purchasePrice.HasValue ? Math.Max(0, purchasePrice.Value) : row.buy;
+                            var newSell = sellingPrice.HasValue ? Math.Max(0, sellingPrice.Value) : row.sell;
+                            var newWhole = wholesalePrice.HasValue ? Math.Max(0, wholesalePrice.Value) : row.whole;
+                            using var ub = conn.CreateCommand();
+                            ub.Transaction = tx;
+                            ub.CommandText = "UPDATE batches SET purchasePrice=$pp, sellingPrice=$sp, wholesalePrice=$wp WHERE id=$id";
+                            ub.Parameters.AddWithValue("$pp", newBuy);
+                            ub.Parameters.AddWithValue("$sp", newSell);
+                            ub.Parameters.AddWithValue("$wp", newWhole);
+                            ub.Parameters.AddWithValue("$id", row.id);
+                            ub.ExecuteNonQuery();
+                        }
+                    }
+                }
+                auditMsg = $"Updated {med.BrandName} ({med.UnitLabel}) MRP Tk {sellingPrice ?? 0:0.00} Buy Tk {purchasePrice ?? 0:0.00}";
+            }
+
+            tx.Commit();
+        }
+
+        InsertAudit(actor, isNew ? "ADD_MEDICINE" : "UPDATE_MEDICINE", "MEDICINE", auditMsg);
+        return medId;
+    }
+
+    public void UpdateBatchPrices(long batchId, string medicineName, string batchNo, double purchasePrice,
+        double sellingPrice, double wholesalePrice, string expiryDate, UserAccount actor)
+    {
+        using (var conn = _db.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "UPDATE batches SET purchasePrice=$pp, sellingPrice=$sp, wholesalePrice=$wp, expiryDate=$ex WHERE id=$id";
+            cmd.Parameters.AddWithValue("$pp", Math.Max(0, purchasePrice));
+            cmd.Parameters.AddWithValue("$sp", Math.Max(0, sellingPrice));
+            cmd.Parameters.AddWithValue("$wp", Math.Max(0, wholesalePrice));
+            cmd.Parameters.AddWithValue("$ex", expiryDate.Trim());
+            cmd.Parameters.AddWithValue("$id", batchId);
+            cmd.ExecuteNonQuery();
+        }
+        InsertAudit(actor, "UPDATE_BATCH_PRICE", "BATCH", $"Updated rate for {medicineName} ({batchNo}): Buy Tk {purchasePrice:0.00}, MRP Tk {sellingPrice:0.00}");
     }
 
     public void AddBatch(long medicineId, string medicineName, string batchNo, string mfgDate, string expiryDate,
