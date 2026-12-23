@@ -1,0 +1,28 @@
+<UserControl x:Class="MediDesk.Desktop.Views.UsersView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Style="{StaticResource CardBorder}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" Margin="0,0,0,12">
+                <TextBlock Text="Staff Accounts &amp; Roles" Style="{StaticResource SectionTitle}"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="+ Add Staff User" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="BtnAddUser_Click"/>
+                    <Button Content="Toggle Active" Style="{StaticResource OutlineButton}" Click="BtnToggle_Click"/>
+                </StackPanel>
+            </Grid>
+            <DataGrid x:Name="GridUsers" Grid.Row="1">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Username" Binding="{Binding Username}" Width="140"/>
+                    <DataGridTextColumn Header="Display Name" Binding="{Binding DisplayName}" Width="*"/>
+                    <DataGridTextColumn Header="Email" Binding="{Binding Email}" Width="210"/>
+                    <DataGridTextColumn Header="Role" Binding="{Binding Role}" Width="140"/>
+                    <DataGridCheckBoxColumn Header="Active" Binding="{Binding Active}" Width="80"/>
+                </DataGrid.Columns>
+            </DataGrid>
+        </Grid>
+    </Border>
+</UserControl>

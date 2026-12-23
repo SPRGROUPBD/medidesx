@@ -1,0 +1,6 @@
+{
+  "name": "MediDesk",
+  "description": "Single-pharmacy management app with POS billing, batch inventory, barcode scanning, accounts, role-based access, Bengali/English support, and real-time Firebase sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

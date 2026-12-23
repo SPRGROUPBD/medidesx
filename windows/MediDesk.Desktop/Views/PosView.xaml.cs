@@ -1,0 +1,220 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using MediDesk.Desktop.Models;
+using MediDesk.Desktop.Services;
+
+namespace MediDesk.Desktop.Views;
+
+public partial class PosView : UserControl
+{
+    private List<MedicineWithStock> _allMedicines = new();
+    private readonly List<CartItem> _cart = new();
+
+    public PosView()
+    {
+        InitializeComponent();
+        TxtVat.Text = App.Settings.DefaultVatPercent.ToString("0.##");
+
+        var role = RolePermissions.Parse(App.CurrentUser?.Role);
+        if (RolePermissions.CanAllowNegativeStock(role))
+            ChkNegativeOverride.Visibility = Visibility.Visible;
+
+        LoadData();
+    }
+
+    private void LoadData()
+    {
+        _allMedicines = App.Repository.GetMedicinesWithStock();
+        ApplySearch();
+
+        var customers = new List<Customer> { new() { Id = 0, Name = "Walk-in Customer" } };
+        customers.AddRange(App.Repository.GetCustomers());
+        CmbCustomer.ItemsSource = customers;
+        CmbCustomer.SelectedIndex = 0;
+
+        RefreshCart();
+    }
+
+    private void ApplySearch()
+    {
+        var q = TxtSearch.Text.Trim().ToLowerInvariant();
+        GridMedicines.ItemsSource = string.IsNullOrWhiteSpace(q)
+            ? _allMedicines
+            : _allMedicines.Where(m =>
+                m.BrandName.ToLowerInvariant().Contains(q) ||
+                m.GenericName.ToLowerInvariant().Contains(q) ||
+                m.Barcode.ToLowerInvariant().Contains(q)).ToList();
+    }
+
+    private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e) => ApplySearch();
+
+    private void TxtBarcode_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        var code = TxtBarcode.Text.Trim();
+        TxtBarcode.Clear();
+        if (string.IsNullOrEmpty(code)) return;
+
+        var med = _allMedicines.FirstOrDefault(m => m.Barcode.Equals(code, StringComparison.OrdinalIgnoreCase));
+        if (med == null)
+        {
+            MessageBox.Show($"No medicine found for barcode: {code}", "Barcode Scan", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        OpenQtyDialog(med);
+    }
+
+    private void GridMedicines_Select(object sender, MouseButtonEventArgs e)
+    {
+        if (GridMedicines.SelectedItem is MedicineWithStock med)
+            OpenQtyDialog(med);
+    }
+
+    private void BtnRowAdd_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.DataContext is MedicineWithStock med)
+            OpenQtyDialog(med);
+    }
+
+    private void OpenQtyDialog(MedicineWithStock med)
+    {
+        var validBatches = med.Batches.Where(b => !b.IsExpired && b.TotalPieces(med.PcsPerPack) > 0).ToList();
+        if (validBatches.Count == 0)
+        {
+            MessageBox.Show($"'{med.BrandName}' has no non-expired stock available.", "Stock Blocked", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var dlg = new QuantityCourseDialog(med) { Owner = Window.GetWindow(this) };
+        if (dlg.ShowDialog() != true || dlg.SelectedBatch == null) return;
+
+        var newItem = new CartItem
+        {
+            Medicine = med.Medicine,
+            Batch = dlg.SelectedBatch,
+            Qty = dlg.SelectedQty,
+            IsPieceMode = dlg.IsPieceMode,
+            PcsPerPack = med.PcsPerPack,
+            DoseNote = dlg.DoseNote
+        };
+
+        var existing = _cart.FirstOrDefault(c => c.CartKey == newItem.CartKey);
+        if (existing != null)
+        {
+            existing.Qty += newItem.Qty;
+            if (!string.IsNullOrWhiteSpace(newItem.DoseNote)) existing.DoseNote = newItem.DoseNote;
+        }
+        else
+        {
+            _cart.Add(newItem);
+        }
+
+        RefreshCart();
+    }
+
+    private void BtnRemoveItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.DataContext is CartItem item)
+        {
+            _cart.Remove(item);
+            RefreshCart();
+        }
+    }
+
+    private void BtnClearCart_Click(object sender, RoutedEventArgs e)
+    {
+        _cart.Clear();
+        RefreshCart();
+    }
+
+    private void RefreshCart()
+    {
+        GridCart.ItemsSource = null;
+        GridCart.ItemsSource = _cart;
+        RecalcTotals();
+    }
+
+    private static double ParseDouble(TextBox tb) =>
+        double.TryParse(tb.Text.Trim(), out var v) && v >= 0 ? v : 0;
+
+    private double GetNetTotal()
+    {
+        var subtotal = _cart.Sum(c => c.LineTotal);
+        var discount = Math.Min(ParseDouble(TxtDiscount), subtotal);
+        var taxable = Math.Max(0, subtotal - discount);
+        var vat = taxable * ParseDouble(TxtVat) / 100.0;
+        return Math.Round(taxable + vat, 2);
+    }
+
+    private void PaymentField_Changed(object sender, TextChangedEventArgs e) => RecalcTotals();
+
+    private void RecalcTotals()
+    {
+        if (TxtSubtotal == null || TxtNetTotal == null || TxtDueChange == null) return;
+        var subtotal = _cart.Sum(c => c.LineTotal);
+        var net = GetNetTotal();
+        var paid = ParseDouble(TxtCash) + ParseDouble(TxtBkash) + ParseDouble(TxtNagad);
+        var due = paid < net ? net - paid : 0;
+        var change = paid > net ? paid - net : 0;
+
+        TxtSubtotal.Text = $"Subtotal: Tk {subtotal:0.00}";
+        TxtNetTotal.Text = $"NET: Tk {net:0.00}";
+        TxtDueChange.Text = $"Due: Tk {due:0.00}  |  Change: Tk {change:0.00}";
+    }
+
+    private void BtnFillCash_Click(object sender, RoutedEventArgs e)
+    {
+        var net = GetNetTotal();
+        TxtCash.Text = net.ToString("0.00");
+        TxtBkash.Text = "0";
+        TxtNagad.Text = "0";
+        RecalcTotals();
+    }
+
+    private void BtnCompleteSale_Click(object sender, RoutedEventArgs e)
+    {
+        if (_cart.Count == 0)
+        {
+            MessageBox.Show("Cart is empty. Click a medicine to add items.", "POS Billing", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var actor = App.CurrentUser;
+        if (actor == null) return;
+
+        var selectedCust = CmbCustomer.SelectedItem as Customer;
+        var customer = selectedCust != null && selectedCust.Id > 0 ? selectedCust : null;
+
+        try
+        {
+            var receipt = App.Repository.CompleteSale(
+                clientRequestId: $"win_{Guid.NewGuid():N}",
+                items: _cart.ToList(),
+                customer: customer,
+                discountAmount: ParseDouble(TxtDiscount),
+                vatPercent: ParseDouble(TxtVat),
+                cashPaid: ParseDouble(TxtCash),
+                bkashPaid: ParseDouble(TxtBkash),
+                nagadPaid: ParseDouble(TxtNagad),
+                allowNegativeStock: ChkNegativeOverride.IsChecked == true,
+                note: "",
+                actor: actor);
+
+            _cart.Clear();
+            TxtDiscount.Text = "0";
+            TxtCash.Text = "0";
+            TxtBkash.Text = "0";
+            TxtNagad.Text = "0";
+            LoadData();
+
+            if (Window.GetWindow(this) is MainWindow mw) mw.RefreshChrome();
+
+            var preview = new ReceiptPreviewWindow(receipt) { Owner = Window.GetWindow(this) };
+            preview.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Checkout Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+}

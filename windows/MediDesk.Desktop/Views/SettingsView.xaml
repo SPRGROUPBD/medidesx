@@ -1,0 +1,60 @@
+<UserControl x:Class="MediDesk.Desktop.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="720" HorizontalAlignment="Left">
+            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="Pharmacy Profile &amp; Thermal Receipt Settings" Style="{StaticResource SectionTitle}" Margin="0,0,0,12"/>
+
+                    <TextBlock Text="Pharmacy Name" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                    <TextBox x:Name="TxtName" Style="{StaticResource ModernTextBox}" Height="36" Margin="0,0,0,10"/>
+
+                    <TextBlock Text="Address" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                    <TextBox x:Name="TxtAddress" Style="{StaticResource ModernTextBox}" Height="36" Margin="0,0,0,10"/>
+
+                    <UniformGrid Columns="2" Margin="0,0,0,10">
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="Phone" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <TextBox x:Name="TxtPhone" Style="{StaticResource ModernTextBox}" Height="36"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="Drug License No" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <TextBox x:Name="TxtLicense" Style="{StaticResource ModernTextBox}" Height="36"/>
+                        </StackPanel>
+                    </UniformGrid>
+
+                    <TextBlock Text="Receipt Footer Message" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                    <TextBox x:Name="TxtFooter" Style="{StaticResource ModernTextBox}" Height="36" Margin="0,0,0,10"/>
+
+                    <UniformGrid Columns="2" Margin="0,0,0,14">
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="Default VAT (%)" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <TextBox x:Name="TxtVat" Style="{StaticResource ModernTextBox}" Height="36"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="Thermal Receipt Width" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="CmbWidth" Height="36">
+                                <ComboBoxItem Content="58mm" Tag="58"/>
+                                <ComboBoxItem Content="80mm" Tag="80"/>
+                            </ComboBox>
+                        </StackPanel>
+                    </UniformGrid>
+
+                    <Button Content="Save Pharmacy Settings" Style="{StaticResource PrimaryButton}" Width="200" HorizontalAlignment="Left" Click="BtnSave_Click"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <TextBlock Text="Local Database Backup &amp; Export" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                    <TextBlock Text="Export your complete pharmacy data (medicines, batches, sales, customers, suppliers, expenses) to a JSON backup file." Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="Export JSON Backup" Style="{StaticResource PrimaryButton}" Margin="0,0,10,0" Click="BtnBackup_Click"/>
+                        <Button Content="Export Sales CSV / Excel" Style="{StaticResource OutlineButton}" Click="BtnCsv_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -1,0 +1,49 @@
+{
+  "databasePaths": {
+    "/users/{uid}": "role (SUPER_ADMIN|MANAGER|PHARMACIST|SALES_STAFF), displayName, email, active",
+    "/settings": "pharmacyName, address, phone, licenseNo, vatPercent, thermalWidthMm, openingCash",
+    "/medicines/{medId}": "brandName, genericName, manufacturer, category, barcode, minStockAlert",
+    "/categories/{catId}": "name, description",
+    "/manufacturers/{mfgId}": "name, contact",
+    "/batches/{batchId}": "medicineId, batchNo, mfgDate, expiryDate, purchasePrice, sellingPrice, wholesalePrice, availableQty",
+    "/purchases/{poId}": "invoiceNo, supplierId, totalAmount, paidAmount, dueAmount, timestamp",
+    "/purchaseItems/{poId}/{itemId}": "medicineId, batchId, qty, purchasePrice, sellingPrice",
+    "/sales/{saleId}": "invoiceNo, clientRequestId, customerId, subtotal, discount, vat, netTotal, cashPaid, bkashPaid, nagadPaid, dueAmount, totalCost, grossProfit, status, timestamp",
+    "/saleItems/{saleId}/{itemId}": "medicineId, batchId, qty, unitPrice, unitCost, lineProfit",
+    "/customers/{customerId}": "name, phone, address, dueBalance, totalPurchased",
+    "/suppliers/{supplierId}": "name, company, phone, payableBalance, totalSupplied",
+    "/expenses/{expId}": "title, category, amount, method, timestamp, createdBy",
+    "/payments/{payId}": "direction, partyType, refNo, amount, method, timestamp",
+    "/stockLedger/{entryId}": "medicineId, batchId, changeType, qtyChange, balanceAfter, refNo, reason, timestamp",
+    "/auditLogs/{logId}": "actorName, actorRole, action, entityType, details, timestamp"
+  },
+  "securityRulesTemplate": {
+    "rules": {
+      ".read": false,
+      ".write": false,
+      "users": {
+        "$uid": {
+          ".read": "auth != null && (auth.uid === $uid || root.child('users/' + auth.uid + '/role').val() === 'SUPER_ADMIN')",
+          ".write": "auth != null && root.child('users/' + auth.uid + '/role').val() === 'SUPER_ADMIN'"
+        }
+      },
+      "medicines": {
+        ".read": "auth != null",
+        ".write": "auth != null && (root.child('users/' + auth.uid + '/role').val() === 'SUPER_ADMIN' || root.child('users/' + auth.uid + '/role').val() === 'MANAGER' || root.child('users/' + auth.uid + '/role').val() === 'PHARMACIST')"
+      },
+      "batches": {
+        ".read": "auth != null",
+        "$batchId": {
+          ".write": "auth != null && root.child('users/' + auth.uid + '/active').val() === true",
+          ".validate": "newData.child('availableQty').isNumber() && (newData.child('availableQty').val() >= 0 || root.child('users/' + auth.uid + '/role').val() === 'SUPER_ADMIN')"
+        }
+      },
+      "sales": {
+        ".read": "auth != null",
+        "$saleId": {
+          ".write": "auth != null && !data.exists() && newData.child('clientRequestId').isString()"
+        }
+      }
+    }
+  }
+}

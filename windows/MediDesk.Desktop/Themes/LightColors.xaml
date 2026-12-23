@@ -1,0 +1,34 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="BrandPrimary" Color="#0B6E4F"/>
+    <SolidColorBrush x:Key="BrandPrimaryDark" Color="#074E38"/>
+    <SolidColorBrush x:Key="BrandAccent" Color="#14B88A"/>
+    <SolidColorBrush x:Key="BrandContainer" Color="#D9F3E8"/>
+    <SolidColorBrush x:Key="OnBrandContainer" Color="#053827"/>
+    <SolidColorBrush x:Key="OnBrand" Color="#FFFFFF"/>
+
+    <SolidColorBrush x:Key="AppBackground" Color="#F3F7F5"/>
+    <SolidColorBrush x:Key="Surface" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="SurfaceAlt" Color="#E6EEEA"/>
+    <SolidColorBrush x:Key="SidebarBackground" Color="#074E38"/>
+    <SolidColorBrush x:Key="SidebarHover" Color="#0D694D"/>
+    <SolidColorBrush x:Key="SidebarActive" Color="#14B88A"/>
+    <SolidColorBrush x:Key="SidebarText" Color="#E7F2EE"/>
+    <SolidColorBrush x:Key="SidebarMuted" Color="#A7D4C5"/>
+
+    <SolidColorBrush x:Key="TextPrimary" Color="#0F211C"/>
+    <SolidColorBrush x:Key="TextSecondary" Color="#475E57"/>
+    <SolidColorBrush x:Key="BorderBrushColor" Color="#C8D6D0"/>
+    <SolidColorBrush x:Key="DividerColor" Color="#DCE6E2"/>
+
+    <SolidColorBrush x:Key="SuccessBrush" Color="#0B6E4F"/>
+    <SolidColorBrush x:Key="SuccessBg" Color="#D9F3E8"/>
+    <SolidColorBrush x:Key="WarningBrush" Color="#B86B00"/>
+    <SolidColorBrush x:Key="WarningBg" Color="#FFF1D6"/>
+    <SolidColorBrush x:Key="DangerBrush" Color="#C62828"/>
+    <SolidColorBrush x:Key="DangerBg" Color="#FDE7E7"/>
+    <SolidColorBrush x:Key="InfoBrush" Color="#1565C0"/>
+    <SolidColorBrush x:Key="InfoBg" Color="#E3F0FD"/>
+    <SolidColorBrush x:Key="BkashBrush" Color="#D12053"/>
+    <SolidColorBrush x:Key="NagadBrush" Color="#E65100"/>
+</ResourceDictionary>
